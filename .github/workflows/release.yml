@@ -1,0 +1,291 @@
+name: Release
+
+# 正式发布：只有在 main 上打 v* 标签时才触发。
+# 产物 = Windows x64 压缩包 + Linux x64 压缩包 + 校验值 + Docker 镜像（latest 与版本号）。
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.27.3"
+  NODE_VERSION: "22"
+  # Docker Hub 仓库名。命名空间取自 environment 下的 DOCKERHUB_USERNAME。
+  IMAGE_NAME: todolistcloud
+
+jobs:
+  frontend:
+    name: 前端构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  build:
+    name: 编译 ${{ matrix.target }}
+    needs: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            goos: windows
+            goarch: amd64
+            binary: todolistcloud-windows-amd64.exe
+            asset: todolistcloud-windows-amd64.exe
+          - target: linux
+            goos: linux
+            goarch: amd64
+            binary: todolistcloud-linux-amd64
+            asset: todolistcloud-linux-amd64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: 校验
+        run: |
+          go test ./... -count=1
+          go vet ./...
+
+      - name: 编译
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-s -w \
+              -X main.version=${VERSION} \
+              -X main.commit=${GITHUB_SHA::8} \
+              -X main.builtAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o "dist/${{ matrix.binary }}" ./cmd/todolistcloud
+
+      # 打包成 zip / tar.gz，让下载方拿到即可运行，不必关心可执行位。
+      - name: 打包
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p out
+          if [ "${{ matrix.target }}" = "windows" ]; then
+            # 用 python 的 zipfile 打 zip，避免额外安装 zip 工具。
+            python3 - "${{ matrix.binary }}" \
+              "out/todolistcloud-${VERSION}-windows-amd64.zip" <<'PY'
+          import sys, zipfile
+          src, dst = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+              z.write(f"dist/{src}", src)
+          PY
+          else
+            tar -czf "out/todolistcloud-${VERSION}-linux-amd64.tar.gz" \
+              -C dist "${{ matrix.binary }}"
+          fi
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: out/*
+          retention-days: 3
+          if-no-files-found: error
+
+  docker:
+    name: 推送镜像
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # 关键：DOCKERHUB_TOKEN 与 DOCKERHUB_USERNAME 定义在 environment 下，
+    # 不声明 environment 时这两个值读不到，登录会失败。
+    environment: DOCKERHUB
+    # 下游 release job 不能用 vars.DOCKERHUB_USERNAME：
+    # 那是 environment 级变量，只有声明了 environment 的 job 才读得到。
+    # 因此在这里把镜像名算好并作为输出传下去。
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - id: meta
+        run: echo "image=${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-linux
+          path: out
+
+      - name: 还原 Linux 二进制
+        run: |
+          mkdir -p bin
+          tar -xzf out/*-linux-amd64.tar.gz -C bin
+          chmod +x bin/todolistcloud-linux-amd64
+          file bin/todolistcloud-linux-amd64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 推送前记下 latest 当前指向的 digest。覆盖推送后它就变成无标签镜像，
+      # 这正是 Registry API 唯一允许删除的对象。
+      - name: 记录旧镜像
+        id: previous
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+          prev="$(scripts/docker-hub-prune.sh tag-digest "$repo" latest || true)"
+          echo "previous_digest=${prev}" >> "$GITHUB_OUTPUT"
+          echo "覆盖前的 latest digest: ${prev:-（无）}"
+
+      # 只推 latest 与精确版本号，不推浮动标签，避免旧 digest 被永久引用而无法清理。
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+          # 关闭 provenance：附加证明会让镜像索引多出额外清单，
+          # digest 不再等于构建产物本身，后续按 digest 清理会失效。
+          provenance: false
+          labels: |
+            org.opencontainers.image.title=ToDoListCloud
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      # 覆盖后旧 digest 已无标签指向，可以删除。
+      # 若它还被历史版本标签引用，脚本会跳过并打印原因，不算失败。
+      - name: 清理无标签镜像
+        continue-on-error: true
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          PREVIOUS: ${{ steps.previous.outputs.previous_digest }}
+        run: |
+          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+          if [ -z "${PREVIOUS}" ]; then
+            echo "没有历史 latest 镜像，跳过清理"
+            exit 0
+          fi
+          scripts/docker-hub-prune.sh delete "$repo" "$PREVIOUS"
+
+  release:
+    name: 发布 Release
+    needs: [build, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 生成变更摘要需要完整历史与标签。
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-windows
+          path: out
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-linux
+          path: out
+
+      - name: 生成校验值
+        run: |
+          cd out
+          sha256sum ./* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # 变更摘要取上一个正式标签到本次标签之间的提交。
+      # 首个正式版本没有上一个标签，全部提交都算。
+      - name: 生成发行说明
+        env:
+          # 镜像名由 docker job 算出后传下来，这里不要用 vars.DOCKERHUB_USERNAME，
+          # 该变量仅在声明了 environment 的 job 内可见。
+          REGISTRY_IMAGE: ${{ needs.docker.outputs.image }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          prev="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
+          {
+            if [ -n "$prev" ]; then
+              echo "## ${tag}"
+              echo
+              echo "自 \`${prev}\` 以来的变更："
+              echo
+              git log --no-merges --pretty='- %s (%h)' "${prev}..${tag}"
+            else
+              echo "## ${tag}"
+              echo
+              echo "首个正式版本。"
+              echo
+              git log --no-merges --pretty='- %s (%h)' "${tag}"
+            fi
+            echo
+            echo "## 交付物"
+            echo
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`todolistcloud-${tag}-windows-amd64.zip\` | Windows x64 单文件 |"
+            echo "| \`todolistcloud-${tag}-linux-amd64.tar.gz\` | Linux x64 单文件 |"
+            echo "| \`SHA256SUMS.txt\` | 校验值 |"
+            echo
+            echo "## Docker"
+            echo
+            echo '```'
+            echo "docker pull ${REGISTRY_IMAGE}:latest"
+            echo "docker pull ${REGISTRY_IMAGE}:${tag}"
+            echo '```'
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: 创建 Release
+        # GITHUB_TOKEN 就是本仓库的令牌，不需要额外配置 secret。
+        # 这里也不再需要镜像名，说明文件已在上一步生成完毕。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 标签是触发者事先推上来的，这里不要再传 --target。
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            out/*
