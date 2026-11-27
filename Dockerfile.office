@@ -1,0 +1,54 @@
+# Office 预览变体：在基础镜像上补装 LibreOffice。
+#
+# 为什么单独一个文件而不是给主 Dockerfile 加 build-arg：
+#   LibreOffice 装进来是 400 MB 级的体积增幅，而它只服务于「在线预览
+#   docx/xlsx/pptx」这一件事。绝大多数部署场景（个人实例、内网）不需要，
+#   把它们也拖进 400 MB 是拿不到任何收益的。分成两个 tag 让用户按需选。
+#
+# 构建：
+#   ./scripts/build.sh linux
+#   docker build -f Dockerfile.office -t todolistcloud:office .
+#
+# 主镜像里那句 "改用 todolistcloud:office 变体" 指的是本文件。
+
+FROM alpine:3.22
+
+# `libreoffice` 是套件主包，headless 转换用它即可；
+# 不装 writer/calc/impress 的单独包——在 Alpine 上它们是同一套主体。
+# tzdata 是必须的：文档里有日期字段，缺时区数据库会让转换产出错的时间戳；
+# font-noto-cjk 是必须的：没有中文字体时，转换出来的 PDF 里中文全是方块，
+# 而且这不报错，只在视觉上表现为"字没了"。
+RUN apk add --no-cache \
+        ca-certificates \
+        tzdata \
+        libreoffice \
+        font-noto-cjk \
+    && addgroup -g 10001 -S app \
+    && adduser -u 10001 -S -G app -h /data app
+
+WORKDIR /data
+COPY bin/todolistcloud-linux-amd64 /usr/local/bin/todolistcloud
+
+# COPY 原样保留权限位，Windows 上构建或经中转后经常丢可执行位，显式补一次。
+RUN chmod 0755 /usr/local/bin/todolistcloud
+
+VOLUME ["/data"]
+
+# TODOLIST_LIBREOFFICE 显式指到 Alpine 的路径。
+# 不指也能被 findBinary 的 LookPath 找到，但写死能避免 PATH 被裁剪时的
+# 静默降级——那种失败只表现为"Office 突然不支持预览了"，很难查。
+ENV TODOLIST_DATA_DIR=/data \
+    TODOLIST_LISTEN=0.0.0.0:8080 \
+    TODOLIST_SECURE_COOKIE=true \
+    TODOLIST_TRUST_PROXY=false \
+    TODOLIST_TIMEZONE=Asia/Shanghai \
+    TODOLIST_LIBREOFFICE=/usr/bin/soffice
+
+USER app
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+
+ENTRYPOINT ["/usr/local/bin/todolistcloud"]
+CMD ["serve"]

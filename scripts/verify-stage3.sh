@@ -166,22 +166,65 @@ ok "超限返回 413" "$([ "$code" = 413 ] && echo 1 || echo 0)" "status=$code"
 rm -f "$TMPD/big.bin"
 
 echo
-echo "== 类型识别与 Office 降级 =="
-# 假的 docx：只是个 zip 头，转换器不在时应当归到 unsupported 而不是 500。
-printf 'PK\003\004fake' > "$TMPD/报告.docx"
-code=$(api POST "/api/v1/tasks/$TID/attachments" -F "file=@$TMPD/报告.docx")
-OID=$(jget "$TMPD/body" id)
-ostate=$(jget "$TMPD/body" previewState)
-ok "假 docx 不报 500" "$([ "$code" = 201 ] && echo 1 || echo 0)" "status=$code"
-ok "无转换器时降级为 unsupported" \
-  "$([ "$ostate" = "unsupported" ] && echo 1 || echo 0)" "state=$ostate"
-ok "降级时不返回 previewUrl" \
-  "$(grep -q 'previewUrl' "$TMPD/body" && echo 0 || echo 1)"
+echo "== 类型识别与 Office 预览 =="
+# 本实例到底有没有转换器，从 /api/v1/meta 的 officePreview 读。
+# 不能靠"环境变量有没有设"猜：探测失败也会退回无转换器状态。
+# 两条路径的断言完全不同，写死其中一条必然在另一种环境下误报。
+meta_code=$(curl -s -o "$TMPD/meta.json" -w '%{http_code}' "$BASE/api/v1/meta")
+office=$(jget "$TMPD/meta.json" officePreview)
+ok "meta 暴露 officePreview 能力" "$([ "$meta_code" = 200 ] && echo 1 || echo 0)" "status=$meta_code"
 
-code=$(api GET "/api/v1/attachments/$OID/preview")
-ok "Office 预览返回 415" "$([ "$code" = 415 ] && echo 1 || echo 0)" "status=$code"
-code=$(api GET "/api/v1/attachments/$OID")
-ok "Office 仍可下载" "$([ "$code" = 200 ] && echo 1 || echo 0)" "status=$code"
+if [ "$office" = "True" ] || [ "$office" = "true" ]; then
+  echo "   （本实例已启用 Office 预览，走真实转换断言）"
+  # 用 scripts/testdata 里三份最小但合法的 OOXML 样本。
+  # 不用假 zip：转换器会拒绝它，测不出"真的能转"。
+  HERE=$(cd "$(dirname "$0")" && pwd)
+  for name in 样本.docx 样本.xlsx 样本.pptx; do
+    src="$HERE/testdata/$name"
+    if [ ! -f "$src" ]; then
+      ok "样本存在：$name" 0 "缺 $src（先跑 scripts/make-office-samples.py）"
+      continue
+    fi
+    code=$(api POST "/api/v1/tasks/$TID/attachments" -F "file=@$src")
+    fid=$(jget "$TMPD/body" id)
+    fstate=$(jget "$TMPD/body" previewState)
+    ok "$name 上传成功" "$([ "$code" = 201 ] && echo 1 || echo 0)" "status=$code"
+    ok "$name 转换就绪" "$([ "$fstate" = "ready" ] && echo 1 || echo 0)" "state=$fstate"
+    ok "$name 返回 previewUrl" \
+      "$(grep -q 'previewUrl' "$TMPD/body" && echo 1 || echo 0)"
+
+    # 转换产物必须是 PDF，否则前端 <embed> 认不出类型。
+    ptype=$(curl -s -D - -o "$TMPD/pv.bin" -b "$JAR" \
+      "$BASE/api/v1/attachments/$fid/preview" | grep -i '^content-type' || true)
+    ok "$name 预览为 PDF" \
+      "$(printf '%s' "$ptype" | grep -qi 'application/pdf' && echo 1 || echo 0)" "$ptype"
+    # PDF 魔数，确认不是空壳。
+    ok "$name 预览是合法 PDF" \
+      "$([ "$(head -c 5 "$TMPD/pv.bin")" = "%PDF-" ] && echo 1 || echo 0)" \
+      "magic=$(head -c 5 "$TMPD/pv.bin")"
+
+    # 原始文件仍然可下载——转换不替换原件。
+    code=$(api GET "/api/v1/attachments/$fid")
+    ok "$name 仍可下载原件" "$([ "$code" = 200 ] && echo 1 || echo 0)" "status=$code"
+  done
+else
+  echo "   （本实例未启用 Office 预览，走降级断言）"
+  # 假的 docx：只是个 zip 头，转换器不在时应当归到 unsupported 而不是 500。
+  printf 'PK\003\004fake' > "$TMPD/报告.docx"
+  code=$(api POST "/api/v1/tasks/$TID/attachments" -F "file=@$TMPD/报告.docx")
+  OID=$(jget "$TMPD/body" id)
+  ostate=$(jget "$TMPD/body" previewState)
+  ok "假 docx 不报 500" "$([ "$code" = 201 ] && echo 1 || echo 0)" "status=$code"
+  ok "无转换器时降级为 unsupported" \
+    "$([ "$ostate" = "unsupported" ] && echo 1 || echo 0)" "state=$ostate"
+  ok "降级时不返回 previewUrl" \
+    "$(grep -q 'previewUrl' "$TMPD/body" && echo 0 || echo 1)"
+
+  code=$(api GET "/api/v1/attachments/$OID/preview")
+  ok "Office 预览返回 415" "$([ "$code" = 415 ] && echo 1 || echo 0)" "status=$code"
+  code=$(api GET "/api/v1/attachments/$OID")
+  ok "Office 仍可下载" "$([ "$code" = 200 ] && echo 1 || echo 0)" "status=$code"
+fi
 
 echo
 echo "== 正文引用保护 =="

@@ -1,0 +1,40 @@
+# 构建上下文排除项。
+#
+# 没有这个文件时 `docker build .` 会把整个仓库（含 node_modules 数十万
+# 文件、build/ 下的中间产物、几个 300 MB 级的安装包）一起打包上传给
+# daemon，慢到像是卡死，而且镜像层里会留下一堆用不上的东西。
+#
+# 镜像只 `COPY bin/todolistcloud-linux-amd64` 一个文件，其余全部排除。
+
+# 依赖与构建产物
+web/node_modules/
+web/dist/
+web/public/vditor/
+build/
+bin/*
+!bin/todolistcloud-linux-amd64
+
+# 本地安装包（LibreOffice MSI 这类，体积大且与镜像无关）
+*.msi
+
+# 运行时与临时数据
+tmp/
+*.db
+*.db-wal
+*.db-shm
+data/
+logs/
+
+# 开发工具与版本控制
+.git/
+.github/
+node_modules/
+.vscode/
+.idea/
+
+# 文档与示例（镜像不需要）
+docs/
+deploy/
+scripts/
+tools/
+api/

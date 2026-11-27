@@ -245,6 +245,13 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"builtAt":    s.build.BuiltAt,
 		"timeZone":   s.cfg.TimeZone,
 		"apiVersion": "v1",
+		// 本实例能否把 Office 三类转成可预览的 PDF。
+		//
+		// 转换器是可选组件：没装 LibreOffice 时 Office 附件只能下载。
+		// 把这个能力暴露出去，前端才能提前说明「本实例不支持 Office
+		// 在线预览」，而不是等用户点开发现一片空白；验收脚本也能据此
+		// 判断该断言「转换成功」还是「降级为 unsupported」。
+		"officePreview": s.converter.Available(),
 	})
 }
 
