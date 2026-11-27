@@ -1106,6 +1106,19 @@ func makePlan(kind, date, at, tz sql.NullString) *plan.Value {
 	return &v
 }
 
+// MakePlan 供其它包从数据库列还原计划时间，避免各写一份扫描逻辑。
+func MakePlan(kind, date, at, tz string) *plan.Value {
+	if kind == "" {
+		return nil
+	}
+	v := plan.Value{Kind: plan.Kind(kind), Date: date, At: at, TZ: tz}
+	return &v
+}
+
+// IsOverdue 判断任务在给定时刻是否逾期：未完成且有截止点、且已过截止时刻。
+// 导出是为了让「我的一天」和列表用同一套判定，避免两处口径漂移。
+func IsOverdue(t Task, at time.Time) bool { return isOverdue(t, at) }
+
 func scanTasks(rows *sql.Rows) ([]Task, []any, error) {
 	out := []Task{}
 	keys := []any{}

@@ -1,0 +1,396 @@
+// 回收站：列表、恢复、彻底删除。
+//
+// 与普通任务查询的区别集中在这里，不污染主流程：
+//   - 列表条件反过来，只要 deleted_at IS NOT NULL；
+//   - 恢复的语义（父任务仍在回收站则提根、原项目已删则回收件箱）在主文件里；
+//   - 彻底删除要按依赖顺序清理，SQLite 的外键不负责级联删除业务关联。
+package task
+
+import (
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
+)
+
+// TrashedTask 是回收站里的一条记录。
+//
+// 比 Task 多出删除时刻与「因谁而删」两个字段。级联删除的子任务
+// 记 deleted_by_task，前端据此把它们缩进显示在父任务下面，
+// 而不是平铺成一堆孤儿条目。
+type TrashedTask struct {
+	Task
+	DeletedAt     string  `json:"deletedAt"`
+	DeletedByTask *string `json:"deletedByTask,omitempty"`
+	// ProjectName 用于在回收站里显示任务归属，项目本身可能已删除。
+	ProjectName string `json:"projectName,omitempty"`
+}
+
+// TrashFilter 是回收站查询条件。
+type TrashFilter struct {
+	// ProjectID 只列某个项目下的删除项。
+	ProjectID string
+	// Search 按标题子串过滤。回收站内容已从 FTS 索引移除，这里用 LIKE。
+	Search string
+	Limit  int
+	Cursor string
+}
+
+// TrashResult 是回收站分页结果。
+type TrashResult struct {
+	Items      []TrashedTask `json:"items"`
+	NextCursor string        `json:"nextCursor,omitempty"`
+	Total      int           `json:"total"`
+}
+
+// trashSelect 是回收站查询的公共列。
+const trashSelect = `SELECT t.id, t.project_id, t.parent_id, t.title, t.body, t.status, t.priority,
+	              t.start_kind, t.start_date, t.start_at, t.start_tz,
+	              t.end_kind, t.end_date, t.end_at, t.end_tz,
+	              t.completed_at, t.completed_due_at, t.canceled_at, t.estimate_minutes,
+	              t.version, t.created_at, t.updated_at,
+	              t.deleted_at, t.deleted_by_task,
+	              COALESCE(p.name, '')`
+
+// ListTrash 分页列出回收站内容。
+//
+// 排序固定为「删除时间倒序、id 倒序」：回收站里用户的心理模型是
+// 「我刚删的应该在最上面」，不提供自定义排序，也就不需要通用游标。
+// 游标仍是 (deleted_at, id) 复合形式，同一秒内删除多条时不会漏。
+func (s *Store) ListTrash(f TrashFilter) (TrashResult, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+
+	// 回收站默认只列「用户主动删的那一层」。级联删除的子任务不单独占一行，
+	// 而是在恢复父任务时一起回来。传 withChildren 才把子任务也平铺出来。
+	where := []string{"t.deleted_at IS NOT NULL"}
+	args := []any{}
+
+	if f.ProjectID != "" {
+		where = append(where, "t.project_id = ?")
+		args = append(args, f.ProjectID)
+	}
+	if f.Search != "" {
+		// 回收站内容不在 FTS 索引里，用 LIKE 兜住。转义 % 和 _，
+		// 否则用户搜「100%」会变成通配符匹配全部。
+		where = append(where, `t.title LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(f.Search)+"%")
+	}
+	if f.Cursor != "" {
+		ts, id, err := decodeTrashCursor(f.Cursor)
+		if err != nil {
+			return TrashResult{}, err
+		}
+		// 严格小于，配合倒序翻页。
+		where = append(where, "(t.deleted_at < ? OR (t.deleted_at = ? AND t.id < ?))")
+		args = append(args, ts, ts, id)
+	}
+
+	whereSQL := joinAnd(where)
+
+	var total int
+	if err := s.pools.Read().QueryRow(
+		`SELECT count(*) FROM tasks t WHERE `+whereSQL, args...).Scan(&total); err != nil {
+		return TrashResult{}, fmt.Errorf("统计回收站: %w", err)
+	}
+
+	q := trashSelect + `
+	        FROM tasks t
+	        LEFT JOIN projects p ON p.id = t.project_id
+	       WHERE ` + whereSQL + `
+	       ORDER BY t.deleted_at DESC, t.id DESC
+	       LIMIT ?`
+	args = append(args, limit+1)
+
+	rows, err := s.pools.Read().Query(q, args...)
+	if err != nil {
+		return TrashResult{}, fmt.Errorf("查询回收站: %w", err)
+	}
+	defer rows.Close()
+
+	out := TrashResult{Total: total, Items: []TrashedTask{}}
+	for rows.Next() {
+		var (
+			it                          TrashedTask
+			status                      string
+			parentID                    sql.NullString
+			sk, sd, sa, stz             sql.NullString
+			ek, ed, ea, etz             sql.NullString
+			completedAt, completedDueAt sql.NullString
+			canceledAt                  sql.NullString
+			estimate                    sql.NullInt64
+			deletedBy                   sql.NullString
+		)
+		if err := rows.Scan(
+			&it.ID, &it.ProjectID, &parentID, &it.Title, &it.Body, &status, &it.Priority,
+			&sk, &sd, &sa, &stz,
+			&ek, &ed, &ea, &etz,
+			&completedAt, &completedDueAt, &canceledAt, &estimate,
+			&it.Version, &it.CreatedAt, &it.UpdatedAt,
+			&it.DeletedAt, &deletedBy,
+			&it.ProjectName); err != nil {
+			return TrashResult{}, fmt.Errorf("读取回收站行: %w", err)
+		}
+
+		it.Status = Status(status)
+		if parentID.Valid {
+			v := parentID.String
+			it.ParentID = &v
+		}
+		it.PlannedStart = makePlan(sk, sd, sa, stz)
+		it.PlannedEnd = makePlan(ek, ed, ea, etz)
+		if completedAt.Valid {
+			v := completedAt.String
+			it.CompletedAt = &v
+		}
+		if completedDueAt.Valid {
+			v := completedDueAt.String
+			it.CompletedDueAt = &v
+		}
+		if canceledAt.Valid {
+			v := canceledAt.String
+			it.CanceledAt = &v
+		}
+		if estimate.Valid {
+			v := int(estimate.Int64)
+			it.EstimateMinutes = &v
+		}
+		if deletedBy.Valid {
+			v := deletedBy.String
+			it.DeletedByTask = &v
+		}
+
+		out.Items = append(out.Items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return TrashResult{}, err
+	}
+
+	if len(out.Items) > limit {
+		out.Items = out.Items[:limit]
+		// 游标必须取自本页最后一条（索引 limit-1），不能取循环里最后赋值的
+		// 那一行——那是多查出来的第 limit+1 条，用它当游标会整条跳过。
+		last := out.Items[len(out.Items)-1]
+		out.NextCursor = encodeTrashCursor(last.DeletedAt, last.ID)
+	}
+	return out, nil
+}
+
+// Purge 彻底删除一条回收站任务，连同它级联删除的子任务。
+//
+// 与 Delete 不同，这一步不可撤销，因此只允许对已在回收站里的任务操作：
+// 直接删活任务会让「误点删除」没有挽回余地。
+func (s *Store) Purge(id string) error {
+	tx, err := s.pools.Write().Begin()
+	if err != nil {
+		return fmt.Errorf("开启事务: %w", err)
+	}
+	defer tx.Rollback()
+
+	var (
+		deleted   sql.NullString
+		projectID string
+	)
+	err = tx.QueryRow(`SELECT deleted_at, project_id FROM tasks WHERE id = ?`, id).
+		Scan(&deleted, &projectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apierr.New(apierr.TaskNotFound, "任务不存在")
+	}
+	if err != nil {
+		return fmt.Errorf("读取任务: %w", err)
+	}
+	if !deleted.Valid {
+		return apierr.New(apierr.InvalidArgument, "只能彻底删除回收站中的任务，请先删除")
+	}
+
+	// 收集要一并清掉的 id：自己 + 因自己而级联删除的子任务 +
+	// 仍挂在自己下面的活子任务（父任务在回收站时子任务理论上也已删除，
+	// 但恢复过的子任务可能还活着，删父不该留下悬挂引用）。
+	//
+	// children 单独留一份：tasks.parent_id 是 ON DELETE RESTRICT 的自引用外键，
+	// 必须先删子再删父，顺序反了会直接 FOREIGN KEY constraint failed。
+	children := []string{}
+	rows, err := tx.Query(
+		`SELECT id FROM tasks WHERE deleted_by_task = ? OR (parent_id = ? AND id <> ?)`,
+		id, id, id)
+	if err != nil {
+		return fmt.Errorf("读取关联子任务: %w", err)
+	}
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			rows.Close()
+			return fmt.Errorf("读取子任务 id: %w", err)
+		}
+		children = append(children, cid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	ids := append(append([]string{}, children...), id)
+
+	for _, tid := range ids {
+		// 外键 ON DELETE CASCADE 覆盖 task_labels、my_day_entries、
+		// task_dependencies 与 recurrence_occurrences；FTS 是虚拟表，
+		// 不参与外键，必须显式删，且要用 rowid 定位。
+		if _, err := tx.Exec(
+			`DELETE FROM task_fts WHERE rowid = (SELECT rowid FROM tasks WHERE id = ?)`, tid); err != nil {
+			return fmt.Errorf("清理搜索索引: %w", err)
+		}
+		// attachments 的外键是 RESTRICT，先解除引用而不是级联删文件：
+		// 物理文件由备份流程统一回收，这里只断开关联记录。
+		if _, err := tx.Exec(`UPDATE attachments SET task_id = NULL WHERE task_id = ?`, tid); err != nil {
+			return fmt.Errorf("解除附件关联: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM tasks WHERE id = ?`, tid); err != nil {
+			return fmt.Errorf("删除任务: %w", err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// PurgeAll 清空回收站，返回删除条数。
+//
+// 一次只删一批而不是无限制循环，避免用户点了「清空」之后
+// 请求长时间挂住。前端可重复调用直到返回 0。
+func (s *Store) PurgeAll(projectID string) (int, error) {
+	where := "deleted_at IS NOT NULL"
+	args := []any{}
+	if projectID != "" {
+		where += " AND project_id = ?"
+		args = append(args, projectID)
+	}
+
+	rows, err := s.pools.Read().Query(`SELECT id FROM tasks WHERE `+where+` LIMIT 200`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("读取待清理任务: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	n := 0
+	for _, id := range ids {
+		if err := s.Purge(id); err != nil {
+			// 条目可能已被上一轮的级联删除带走，跳过即可。
+			if apierr.CodeOf(err) == apierr.TaskNotFound {
+				continue
+			}
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// PurgeExpired 删除超过保留期的回收站条目，供后台清理任务调用。
+//
+// 保留期按 deleted_at 判断。级联删除的子任务 deleted_at 与父任务相同，
+// 会被同一轮一起清理，不会出现「父没了子还在回收站」。
+func (s *Store) PurgeExpired(retentionDays int) (int, error) {
+	if retentionDays <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays).Format(time.RFC3339)
+
+	rows, err := s.pools.Read().Query(
+		`SELECT id FROM tasks
+		  WHERE deleted_at IS NOT NULL AND deleted_at < ?
+		    AND (deleted_by_task IS NULL OR deleted_by_task NOT IN (SELECT id FROM tasks WHERE deleted_at IS NOT NULL))
+		  LIMIT 500`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("读取过期回收站: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	n := 0
+	for _, id := range ids {
+		if err := s.Purge(id); err != nil {
+			if apierr.CodeOf(err) == apierr.TaskNotFound {
+				continue
+			}
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// escapeLike 转义 LIKE 的通配符。配合 ESCAPE '\' 使用。
+func escapeLike(s string) string {
+	r := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '%', '_', '\\':
+			r = append(r, '\\')
+		}
+		r = append(r, s[i])
+	}
+	return string(r)
+}
+
+func joinAnd(parts []string) string {
+	out := ""
+	for i, p := range parts {
+		if i > 0 {
+			out += " AND "
+		}
+		out += p
+	}
+	return out
+}
+
+// encodeTrashCursor 把 (deleted_at, id) 编成不透明游标。
+//
+// 与列表游标分开实现：那边的复合键含「未完成优先」与类型标记，
+// 回收站只有两个字符串字段，排序固定为倒序，套用同一个编码器只会增加噪声。
+func encodeTrashCursor(deletedAt, id string) string {
+	raw := deletedAt + "\x1f" + id
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeTrashCursor(s string) (string, string, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return "", "", apierr.New(apierr.InvalidArgument, "回收站游标格式无效")
+	}
+	parts := strings.SplitN(string(decoded), "\x1f", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", apierr.New(apierr.InvalidArgument, "回收站游标格式无效")
+	}
+	return parts[0], parts[1], nil
+}

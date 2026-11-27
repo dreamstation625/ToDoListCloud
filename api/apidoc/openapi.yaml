@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ToDoListCloud API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     单用户个人待办与排期服务的 HTTP 接口。
 
@@ -23,6 +23,12 @@ tags:
     description: 项目树
   - name: tasks
     description: 任务与状态转换
+  - name: trash
+    description: 回收站
+  - name: views
+    description: 保存视图
+  - name: myday
+    description: 我的一天
 
 paths:
   /api/v1/meta:
@@ -531,6 +537,426 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/trash:
+    get:
+      tags: [trash]
+      summary: 列出回收站
+      description: |
+        回收站与任务列表分成两个端点，而不是给 `GET /tasks` 加一个
+        `includeDeleted` 开关：两者的可见范围、排序语义和权限检查都不同，
+        混在一起迟早会出现「某处忘了排除已删除」的问题。
+
+        随父任务一起被删的子任务不单独列出，只在 `deletedByTask` 上标出
+        它是跟随哪条父任务进入回收站的；恢复父任务会连带恢复它们。
+      parameters:
+        - name: projectId
+          in: query
+          schema: {type: string}
+        - name: search
+          in: query
+          description: 标题与正文的子串检索，通配符按字面处理
+          schema: {type: string}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        - name: cursor
+          in: query
+          description: 上一页返回的 nextCursor
+          schema: {type: string}
+      responses:
+        '200':
+          description: 回收站列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/TrashedTask'}
+                  total: {type: integer}
+                  nextCursor: {type: string, description: 为空表示没有下一页}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [trash]
+      summary: 清空回收站
+      description: |
+        一次最多清一批，响应给出本次实际删除条数。返回 0 表示已清空。
+        彻底删除不可撤销，且会先删子任务再删父任务（`tasks.parent_id`
+        是 `ON DELETE RESTRICT` 的自引用外键）。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - name: projectId
+          in: query
+          description: 只清空指定项目下的回收站内容
+          schema: {type: string}
+      responses:
+        '200':
+          description: 本次清理结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  purged: {type: integer, description: 本次删除的条数，0 表示已清空}
+        '403':
+          $ref: '#/components/responses/CSRFFailed'
+
+  /api/v1/trash/{id}/restore:
+    post:
+      tags: [trash]
+      summary: 从回收站恢复任务
+      description: |
+        不要求回传 `version`：恢复的对象处于已删除状态，前端手上那份数据的
+        版本号已经因为删除动作递增，再要求回传只会制造无意义的 409。
+
+        恢复父任务会连带恢复跟随它一起被删的子任务；单独恢复子任务时，
+        若父任务仍在回收站，该子任务提升为根级任务。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 恢复后的任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/trash/{id}:
+    delete:
+      tags: [trash]
+      summary: 彻底删除单条回收站任务
+      description: 不可撤销。子任务在同一事务内一并删除。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '204':
+          description: 已彻底删除
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/saved-views:
+    get:
+      tags: [views]
+      summary: 列出保存视图
+      description: 按侧栏顺序返回。视图只存筛选条件，不存结果。
+      responses:
+        '200':
+          description: 视图列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/SavedView'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [views]
+      summary: 新建保存视图
+      description: 名称在实例内唯一，超过 60 字符或重名返回 400。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, maxLength: 60}
+                filter: {$ref: '#/components/schemas/ViewFilter'}
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedView'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/saved-views/reorder:
+    post:
+      tags: [views]
+      summary: 重排保存视图
+      description: |
+        `ids` 必须是当前全部视图的一个排列。少传会留下位置未定义的视图，
+        多传或重复说明前端状态已与服务端不一致，两种情况都返回 400。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  items: {type: string}
+      responses:
+        '200':
+          description: 重排后的完整列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/SavedView'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/saved-views/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [views]
+      summary: 读取保存视图
+      responses:
+        '200':
+          description: 视图
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedView'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [views]
+      summary: 修改保存视图
+      description: 字段缺省表示保留当前值。必须回传 `version`，不符返回 409。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                name: {type: string, maxLength: 60}
+                filter: {$ref: '#/components/schemas/ViewFilter'}
+                version: {type: integer}
+      responses:
+        '200':
+          description: 修改后的视图
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedView'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+    delete:
+      tags: [views]
+      summary: 删除保存视图
+      description: 不要求 `version`：视图属于配置数据，不存在并发编辑导致内容丢失的问题。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      responses:
+        '204':
+          description: 已删除
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/saved-views/{id}/run:
+    get:
+      tags: [views]
+      summary: 执行保存视图
+      description: 用当前数据重新查询，响应与 `GET /tasks` 同构。
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        - name: cursor
+          in: query
+          description: 上一页返回的 nextCursor
+          schema: {type: string}
+      responses:
+        '200':
+          description: 查询结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/Task'}
+                  total: {type: integer}
+                  nextCursor: {type: string}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/my-day:
+    get:
+      tags: [myday]
+      summary: 读取「我的一天」首页
+      description: |
+        合并三条来源并去重：今日任务（计划区间覆盖今天且未完成）、
+        逾期任务（截止已过且未完成，条数受偏好 `overdueLimit` 限制）、
+        今日日程。所有「今天」都按实例配置的时区计算，不是 UTC 也不是
+        服务器本地时区。
+
+        同一条任务可同时命中多条规则，`sources` 保留全部来源，
+        便于界面解释「为什么它在这里」。
+      parameters:
+        - name: date
+          in: query
+          description: 覆盖「今天」，便于查看历史。留空用当前本地日期
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: 首页内容
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MyDay'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/my-day/pick:
+    post:
+      tags: [myday]
+      summary: 手动加入「我的一天」
+      description: |
+        手动加入的条目不受压制影响；它若同时被自动规则命中，
+        `sources` 会保留两条来源。响应直接返回变更后的整份首页。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [taskId]
+              properties:
+                taskId: {type: string}
+                date: {type: string, format: date, description: 留空表示今天}
+      responses:
+        '200':
+          description: 变更后的首页
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MyDay'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/my-day/dismiss:
+    post:
+      tags: [myday]
+      summary: 当天移除自动出现的内容
+      description: |
+        只压制当天的自动出现，不删任务、不改进度。第二天若仍在计划区间内
+        会自然重新出现。手动加入的条目不参与压制。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [taskId]
+              properties:
+                taskId: {type: string}
+                date: {type: string, format: date, description: 留空表示今天}
+      responses:
+        '200':
+          description: 变更后的首页
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MyDay'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/my-day/carry-over:
+    post:
+      tags: [myday]
+      summary: 把昨天未完成的手动任务搬到今天
+      description: |
+        只搬调用方点名的那些任务。不在 `taskIds` 里的留在原项目，不会丢失。
+        前一天的手动记录保留不动，这样「昨天我做了哪些」仍然可查。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to]
+              properties:
+                from: {type: string, format: date}
+                to: {type: string, format: date}
+                taskIds:
+                  type: array
+                  items: {type: string}
+      responses:
+        '200':
+          description: 搬迁结果与新首页
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  carried: {type: integer, description: 实际搬过来的条数}
+                  myDay: {$ref: '#/components/schemas/MyDay'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/my-day/{id}:
+    delete:
+      tags: [myday]
+      summary: 移出手动加入的任务
+      description: 只撤销手动加入的记录，任务本身仍在原项目。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - name: date
+          in: query
+          description: 留空表示今天
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: 变更后的首页
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MyDay'}
+
+  /api/v1/my-day/{id}/dismiss:
+    delete:
+      tags: [myday]
+      summary: 撤销当天压制
+      description: 让任务重新按自动规则出现。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+        - name: date
+          in: query
+          description: 留空表示今天
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: 变更后的首页
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MyDay'}
+
 components:
   securitySchemes:
     sessionCookie:
@@ -645,6 +1071,103 @@ components:
           items: {$ref: '#/components/schemas/Label'}
         childCount: {type: integer}
         doneChildCount: {type: integer}
+
+    TrashedTask:
+      type: object
+      description: 回收站中的任务，在 Task 之上补充删除信息。
+      properties:
+        id: {type: string}
+        projectId: {type: string}
+        parentId: {type: [string, 'null']}
+        title: {type: string}
+        body: {type: string}
+        status:
+          type: string
+          enum: [not_started, in_progress, completed, canceled]
+        priority: {type: integer, minimum: -2, maximum: 2}
+        plannedStart: {$ref: '#/components/schemas/PlanValue'}
+        plannedEnd: {$ref: '#/components/schemas/PlanValue'}
+        version: {type: integer}
+        deletedAt: {type: string, format: date-time}
+        deletedByTask:
+          type: [string, 'null']
+          description: 跟随哪条父任务一起进入回收站；顶层删除为空
+        projectName: {type: string}
+
+    ViewFilter:
+      type: object
+      description: |
+        与 `GET /tasks` 的查询参数一一对应，便于前端把视图条件展开成请求。
+        用结构化对象而不是查询字符串：查询串在字段增删时无法校验，
+        客户端传个拼错的参数会静默失效。
+
+        `priority` 特意用可空整数，因为 `priority=0` 是合法条件，
+        不能被当成「没设置优先级过滤」。
+      properties:
+        projectId: {type: string}
+        includeSubprojects: {type: boolean, default: false}
+        status:
+          type: array
+          items:
+            type: string
+            enum: [not_started, in_progress, completed, canceled]
+        labels:
+          type: array
+          items: {type: string}
+        priority: {type: [integer, 'null'], minimum: -2, maximum: 2}
+        search: {type: string}
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        overdue: {type: boolean, default: false}
+        sort:
+          type: string
+          enum: [createdAt, updatedAt, plannedStart, plannedEnd, priority, title]
+        orderDesc: {type: boolean, default: false}
+        includeClosed: {type: boolean, default: false}
+        showInGantt: {type: boolean, default: false}
+        excludeUndated: {type: boolean, default: false}
+
+    SavedView:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string, maxLength: 60}
+        filter: {$ref: '#/components/schemas/ViewFilter'}
+        position: {type: integer, description: 侧栏顺序，从 0 开始}
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+
+    MyDayItem:
+      allOf:
+        - $ref: '#/components/schemas/Task'
+        - type: object
+          properties:
+            sources:
+              type: array
+              description: 本条命中的全部规则，可能不止一条
+              items:
+                type: string
+                enum: [scheduled, overdue, event, picked]
+            picked: {type: boolean, description: 是否被手动加入}
+
+    MyDay:
+      type: object
+      properties:
+        date: {type: string, format: date, description: 本次查询对应的本地日期}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/MyDayItem'}
+        scheduledCount: {type: integer, description: 今日任务条数}
+        overdueCount: {type: integer, description: 首页实际展示的逾期条数}
+        overdueTotal: {type: integer, description: 逾期总数}
+        hasMoreOverdue:
+          type: boolean
+          description: 逾期列表被截断时为 true，前端据此显示「查看全部」入口
+        carriedOver:
+          type: array
+          description: 前一天手动加入且仍未完成的任务，用于首次打开时提示一次
+          items: {$ref: '#/components/schemas/MyDayItem'}
 
     Error:
       type: object

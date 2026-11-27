@@ -11,8 +11,10 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/auth"
 	"github.com/dreamstation625/ToDoListCloud/internal/config"
 	"github.com/dreamstation625/ToDoListCloud/internal/db"
+	"github.com/dreamstation625/ToDoListCloud/internal/myday"
 	"github.com/dreamstation625/ToDoListCloud/internal/project"
 	"github.com/dreamstation625/ToDoListCloud/internal/task"
+	"github.com/dreamstation625/ToDoListCloud/internal/view"
 )
 
 // Server 汇聚 HTTP 层依赖。
@@ -23,6 +25,8 @@ type Server struct {
 	auth     *auth.Service
 	projects *project.Store
 	tasks    *task.Store
+	views    *view.Store
+	myday    *myday.Store
 	start    time.Time
 	build    BuildInfo
 }
@@ -36,6 +40,14 @@ type BuildInfo struct {
 
 // New 构造 Server。
 func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) *Server {
+	// 时区在 config.Validate 里已经校验过，这里失败属不可达，
+	// 但仍退化成 UTC 而不是 panic：一个坏的时区配置不该让整个实例无法启动。
+	loc, err := time.LoadLocation(cfg.TimeZone)
+	if err != nil {
+		log.Warn("时区无法识别，回退 UTC", "timeZone", cfg.TimeZone, "error", err)
+		loc = time.UTC
+	}
+
 	return &Server{
 		cfg:      cfg,
 		pools:    pools,
@@ -43,6 +55,8 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		auth:     auth.NewService(pools, cfg.SecureCookie),
 		projects: project.NewStore(pools),
 		tasks:    task.NewStore(pools),
+		views:    view.NewStore(pools),
+		myday:    myday.NewStore(pools, loc),
 		start:    time.Now(),
 		build:    build,
 	}
@@ -80,6 +94,29 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", s.requireAuth(s.handleCompleteTask))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.requireAuth(s.handleCancelTask))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.requireAuth(s.handleReopenTask))
+
+	// 回收站。恢复与彻底删除分开：前者可撤销，后者不可逆。
+	mux.HandleFunc("GET /api/v1/trash", s.requireAuth(s.handleListTrash))
+	mux.HandleFunc("DELETE /api/v1/trash", s.requireAuth(s.handlePurgeTrash))
+	mux.HandleFunc("POST /api/v1/trash/{id}/restore", s.requireAuth(s.handleRestoreTask))
+	mux.HandleFunc("DELETE /api/v1/trash/{id}", s.requireAuth(s.handlePurgeTask))
+
+	// 保存视图。run 用当前数据重新执行，不存结果。
+	mux.HandleFunc("GET /api/v1/saved-views", s.requireAuth(s.handleListViews))
+	mux.HandleFunc("POST /api/v1/saved-views", s.requireAuth(s.handleCreateView))
+	mux.HandleFunc("POST /api/v1/saved-views/reorder", s.requireAuth(s.handleReorderViews))
+	mux.HandleFunc("GET /api/v1/saved-views/{id}", s.requireAuth(s.handleGetView))
+	mux.HandleFunc("PATCH /api/v1/saved-views/{id}", s.requireAuth(s.handlePatchView))
+	mux.HandleFunc("DELETE /api/v1/saved-views/{id}", s.requireAuth(s.handleDeleteView))
+	mux.HandleFunc("GET /api/v1/saved-views/{id}/run", s.requireAuth(s.handleRunView))
+
+	// 我的一天。每个变更接口都返回整份首页，避免前端推测本地状态。
+	mux.HandleFunc("GET /api/v1/my-day", s.requireAuth(s.handleMyDay))
+	mux.HandleFunc("POST /api/v1/my-day/pick", s.requireAuth(s.handleMyDayPick))
+	mux.HandleFunc("POST /api/v1/my-day/dismiss", s.requireAuth(s.handleMyDayDismiss))
+	mux.HandleFunc("POST /api/v1/my-day/carry-over", s.requireAuth(s.handleMyDayCarryOver))
+	mux.HandleFunc("DELETE /api/v1/my-day/{id}", s.requireAuth(s.handleMyDayRemove))
+	mux.HandleFunc("DELETE /api/v1/my-day/{id}/dismiss", s.requireAuth(s.handleMyDayUndismiss))
 
 	// 静态资源与单页应用回退。
 	mux.Handle("GET /", s.staticHandler())

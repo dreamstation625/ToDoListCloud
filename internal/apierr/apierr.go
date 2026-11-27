@@ -111,6 +111,18 @@ func (e *Error) WithFields(f map[string]string) *Error {
 	return e
 }
 
+// CodeOf 取出错误对应的错误码，不是 *Error 时返回空串。
+//
+// 用于调用方判断「某类错误可以安全跳过」（例如批量清理时条目已被
+// 上一轮级联删除带走），避免为了一个判断去写 errors.As 样板。
+func CodeOf(err error) Code {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return ""
+}
+
 // statusFor 把错误码映射到 HTTP 状态码。
 func statusFor(code Code) int {
 	switch code {
