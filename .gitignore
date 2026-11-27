@@ -11,6 +11,11 @@
 node_modules/
 .vite/
 
+# Vditor 运行时资源（web/scripts/vendor-vditor.mjs 从 node_modules 复制生成）。
+# 属于构建产物：npm run build / npm run dev 都会自动生成，
+# 提交进仓库只会让每次升级 Vditor 都多出几 MB 的 diff。
+/web/public/vditor/
+
 # Local runtime data
 /data/
 /backups/

@@ -447,6 +447,36 @@ func TestDeleteIsSoftAndHidesFromList(t *testing.T) {
 	}
 }
 
+// TestGetHidesDeleted 回归：已移除的附件不能再被取到。
+//
+// 原缺陷：Delete 只写 deleted_at（软删除），但 Get 的 SQL 没有
+// `deleted_at IS NULL` 条件。表现是 DELETE 返回 204 之后 GET 依然
+// 200 且能拿到文件——用户以为删掉了，实际随时还能下载。
+// 对「移除附件」这种带隐私预期的操作，这是权限层面的漏洞，
+// 不是「行为不一致」这种轻描淡写的小问题。
+func TestGetHidesDeleted(t *testing.T) {
+	e := newEnv(t)
+	a := e.upload(t, "要删掉的.txt", "text/plain", []byte("秘密"))
+
+	if _, _, err := e.store.Get(a.ID); err != nil {
+		t.Fatalf("删除前应能读到: %v", err)
+	}
+
+	if err := e.store.Delete(a.ID); err != nil {
+		t.Fatalf("移除附件: %v", err)
+	}
+
+	_, _, err := e.store.Get(a.ID)
+	if got := apierr.CodeOf(err); got != apierr.AttachmentNotFound {
+		t.Fatalf("移除后 Get 应返回 AttachmentNotFound，得到 code=%v err=%v", got, err)
+	}
+
+	// 再删一次也应当是「不存在」，不能因为 deleted_at 已写就静默成功。
+	if err := e.store.Delete(a.ID); apierr.CodeOf(err) != apierr.AttachmentNotFound {
+		t.Fatalf("重复移除应返回 AttachmentNotFound，得到 %v", err)
+	}
+}
+
 // TestGetMissing 确认取不存在的附件返回附件专用错误码。
 func TestGetMissing(t *testing.T) {
 	e := newEnv(t)

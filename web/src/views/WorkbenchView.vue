@@ -240,7 +240,15 @@ const closedTasks = computed(() => wb.tasks.filter((t) => !statusOrder.includes(
 <style scoped>
 .work {
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr) 320px;
+  /*
+   * 详情栏从 320px 放宽到 420px。
+   *
+   * 原因很具体：正文编辑器（Vditor）在 320px 减去两侧 padding 后只剩
+   * 约 240px 可用宽度，工具栏被挤成两行，所见表里表格完全看不见，
+   * 源码/预览分屏两边各约 120px——那个宽度下分屏没有意义。
+   * 详情是这个应用最重的编辑动作，宁可让中间的列表窄一点。
+   */
+  grid-template-columns: 208px minmax(0, 1fr) 420px;
   gap: 20px;
   align-items: start;
 }

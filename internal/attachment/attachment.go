@@ -386,6 +386,12 @@ func (s *Store) ListByTask(taskID string) ([]Attachment, error) {
 //
 // 已软删除的附件对普通读取不可见：任务进回收站后附件仍可预览，
 // 那条路径由 trash 专用查询走，不受这里限制。
+// Get 读取一条未删除的附件。
+//
+// 必须带 `deleted_at IS NULL`：Delete 是软删除（只写 deleted_at），
+// 不过滤的话已移除的附件仍然能下载、能预览。实测现象是
+// DELETE 返回 204 之后 GET 还回 200，用户以为删掉了、实际还拿得到。
+// 对「移除附件」这种带隐私预期的操作，这属于权限层面的缺陷。
 func (s *Store) Get(id string) (Attachment, string, error) {
 	var (
 		a   Attachment
@@ -394,7 +400,7 @@ func (s *Store) Get(id string) (Attachment, string, error) {
 	err := s.pools.Read().QueryRow(`
 		SELECT id, IFNULL(task_id, ''), name, storage_key, media_type, size_bytes, sha256, preview_state, created_at
 		  FROM attachments
-		 WHERE id = ?`, id).
+		 WHERE id = ? AND deleted_at IS NULL`, id).
 		Scan(&a.ID, &a.TaskID, &a.Name, &key, &a.MediaType, &a.SizeBytes, &a.SHA256, &a.PreviewState, &a.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Attachment{}, "", apierr.New(apierr.AttachmentNotFound, "附件不存在")

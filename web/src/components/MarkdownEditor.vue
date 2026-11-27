@@ -1,0 +1,520 @@
+<script setup lang="ts">
+/**
+ * Markdown 编辑器：所见即所得与源码/分屏双模式。
+ *
+ * 三件事决定了这里的实现方式：
+ *
+ * 1. **同一份 Markdown 进出**。两种模式编辑的是同一个字符串，切换模式
+ *    不做有损转换：Vditor 的 wysiwyg 与 sv 模式内部都以 Markdown 为准，
+ *    从 getValue() 取到的始终是 Markdown 源码。
+ *
+ * 2. **正文里的图片用 attachment://<id>**，不是 blob: 也不是 base64。
+ *    后者会把几 MB 的图片塞进正文，既撑大数据库又让搜索变慢，而且
+ *    刷新页面就失效。用 id 引用则附件区一移除、正文里就能看出碎图。
+ *
+ * 3. **渲染结果过滤危险内容**。Vditor 自身有 XSS 过滤，但正文来自
+ *    持久化数据、且可能被历史版本写入过，不能只依赖一次过滤。
+ *
+ * 粘贴截图走 beforeUpload → 自己的上传接口，而不是 Vditor 默认的
+ * 内置上传（那个会把图片转成 base64 塞进正文）。
+ *
+ * 4. **运行时资源必须自托管**。Vditor 的 cdn 选项默认指向
+ *    https://unpkg.com/vditor@<version>，它会用 <script> 去拉
+ *    lute.min.js（3.7MB 渲染器）和 i18n/zh_CN.js。这一步失败
+ *    不抛异常、不打日志，只是容器永远空着——页面上什么都看不到。
+ *    本应用是自托管、要能在内网跑，所以由 scripts/vendor-vditor.mjs
+ *    把这些文件放进 public/vditor/，cdn 指向自己的站点根。
+ *    `cdn: import.meta.env.BASE_URL + 'vditor'` 而不是写死 '/vditor'：
+ *    应用将来挂到子路径下（如 /app/）时，绝对路径会把资源指到根。
+ */
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import Vditor from 'vditor'
+import 'vditor/dist/index.css'
+import { api } from '@/lib/api'
+import { ATTACHMENT_REF_RE, attachmentRef, attachmentURL, restoreAttachmentRefs, type Attachment } from '@/lib/types'
+
+const props = defineProps<{
+  modelValue: string
+  taskId: string
+  /** 是否禁用编辑（任务在回收站等）。 */
+  readonly?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:modelValue', v: string): void
+  /** 上传成功后通知外层刷新附件列表。 */
+  (e: 'attached', a: Attachment): void
+  (e: 'error', msg: string): void
+}>()
+
+/**
+ * 有两种模式：
+ *   - wysiwyg：所见即所得，看不到 Markdown 标记；
+ *   - sv：左侧源码、右侧实时预览。
+ * 不提供 ir（即时渲染）作为第三档：它和 wysiwyg 对普通用户难以区分，
+ * 多一个按钮反而增加选择成本。
+ */
+type Mode = 'wysiwyg' | 'sv'
+const mode = ref<Mode>('wysiwyg')
+
+/**
+ * 自托管资源根。见文件头第 4 点：不写死 '/vditor'，按 base 拼。
+ *
+ * 指向 public/vditor（包根），不是 public/vditor/dist。
+ * Vditor 内部是 cdn + "/dist/js/lute/lute.min.js" 这样拼的，
+ * 写少一层会 404，写多一层会变成 /vditor/dist/dist/... 一样 404。
+ * 末尾去掉斜杠——多一个会拼出 //dist。
+ */
+const VENDOR_CDN = `${import.meta.env.BASE_URL}vditor`.replace(/\/+$/, '')
+
+const host = ref<HTMLDivElement | null>(null)
+const vd = shallowRef<Vditor | null>(null)
+const uploading = ref(0)
+/** 初始化失败时的兜底提示。空值表示正常。 */
+const initError = ref('')
+
+/**
+ * 内部写入标记。
+ *
+ * 自己调 setValue 也会触发 input 回调，如果不加这个标记，
+ * 每次程序化写入都会 emit 一次 update:modelValue，外层再回传
+ * 同值——小数据看不出问题，长正文会明显卡顿甚至丢光标。
+ */
+let suppress = false
+
+/** 初始化超时定时器，见 build() 末尾。 */
+let bootTimer: number | undefined
+
+function destroy() {
+  clearTimeout(bootTimer)
+  stopObserver()
+  vd.value?.destroy()
+  vd.value = null
+}
+
+/** 按当前模式重建编辑器。切换模式必须重建，Vditor 不支持原地切。 */
+function build(initial: string) {
+  if (!host.value) return
+  destroy()
+  host.value.innerHTML = ''
+  initError.value = ''
+
+  const v = new Vditor(host.value, {
+    mode: mode.value,
+    /*
+     * 高度 380 而不是 260。
+     *
+     * 260 是「一行标题 + 两行正文」的量，勾表格时最后一行被裁在
+     * 可视区之外，用户会以为内容丢了。反正这是详情栏里最重的一块，
+     * 给它足够的高度比省那 120 像素有价值。
+     * 分屏模式要给两栏都留出空间，再高一档。
+     */
+    height: mode.value === 'sv' ? 460 : 380,
+    // 自托管资源根，见文件头第 4 点。
+    cdn: VENDOR_CDN,
+    lang: 'zh_CN',
+    icon: 'ant',
+    // 关掉缓存：内容以任务记录为准，浏览器本地缓存会和它打架，
+    // 表现为「打开一条任务却看到上一条的内容」。
+    cache: { enable: false },
+    value: initial,
+    placeholder: '写点什么…可以直接粘贴截图',
+    // 只保留需要的工具栏。
+    // 去掉 undo/redo：Vditor 的撤销重做按钮在窄栏里占用宝贵宽度，
+    // 而 Ctrl+Z / Ctrl+Y 是肌肉记忆，按钮价值很低。
+    toolbar: [
+      'headings',
+      'bold',
+      'italic',
+      'strike',
+      '|',
+      'list',
+      'ordered-list',
+      'check',
+      '|',
+      'quote',
+      'code',
+      'table',
+      'link',
+      'upload',
+    ],
+    toolbarConfig: { pin: true },
+    // 预览与所见即所得共用同一套渲染选项。
+    // theme.current 是正文排版主题（light/dark/ant-design/wechat），
+    // 代码块配色走 preview.hljs.style；两者的取值域不是一回事，别混。
+    // theme.path 要写到 content-theme 那一层，Vditor 会在后面拼
+    // `/<current>.css`，少写 dist 就 404（它会静默回退到无主题）。
+    preview: {
+      // 分屏模式下默认同时显示源码与预览。
+      mode: mode.value === 'sv' ? 'both' : 'editor',
+      theme: { current: 'light', path: `${VENDOR_CDN}/dist/css/content-theme` },
+      hljs: { enable: true, lineNumber: false, style: 'github' },
+      math: { engine: 'KaTeX' },
+      /**
+       * 把正文里的 attachment://<id> 换成真实可访问的 URL。
+       *
+       * 这一处只覆盖**预览区**（sv 模式右栏）。wysiwyg 模式的正文不经过
+       * 这个回调，走的是下面 upload.renderLinkDest，两处都要写。
+       */
+      transform(html: string): string {
+        return html.replace(ATTACHMENT_REF_RE, (_m, id) => attachmentURL(id))
+      },
+    },
+    upload: {
+      accept: 'image/*,.pdf,.txt,.md,.docx,.xlsx,.pptx',
+      // 不用 accept 里的 filename 过滤：浏览器给 accept 只是提示，
+      // 真正的限制在服务端（大小与类型），前端再拦一遍只会拦错。
+      multiple: true,
+      handler: handleFiles,
+    },
+    input: () => {
+      if (suppress) return
+      emit('update:modelValue', readValue())
+    },
+    after: () => {
+      // 记住初始值，供外部判断是否有未保存改动。
+      vd.value = v
+      initError.value = ''
+      clearTimeout(bootTimer)
+      // 初始化完成后再装渲染回调与观察器：lute 是异步加载的，
+      // 太早设置会被覆盖。
+      installRenderers()
+      startObserver()
+    },
+  })
+
+  // Vditor 的资源加载是「静默失败」：脚本 404 时它既不抛错也不提示，
+  // 只是永远走不到 after 回调。这里用超时兜住这种情况，给出可见提示。
+  clearTimeout(bootTimer)
+  bootTimer = window.setTimeout(() => {
+    if (!host.value?.querySelector('.vditor')) {
+      initError.value = '编辑器加载失败：未能载入渲染资源（/vditor/）。请检查前端资源是否完整部署。'
+    }
+  }, 8000)
+}
+
+/**
+ * 上传文件并插入引用。
+ *
+ * 走 FormData 直传：先拿到附件 id，再往正文插 attachment://id。
+ * 不做 base64 内联，理由见文件头注释。
+ *
+ * 返回 null 是 Vditor 的约定：handler 返回字符串会被它当成
+ * 「要插入的 Markdown」自动塞进正文。我们自己控制插入时机与格式，
+ * 所以一律返回 null，避免图片被插两次。
+ */
+async function handleFiles(files: File[]): Promise<null> {
+  for (const f of files) {
+    uploading.value++
+    try {
+      const fd = new FormData()
+      fd.append('file', f)
+      const a = await api.post<Attachment | { items: Attachment[] }>(
+        `/api/v1/tasks/${props.taskId}/attachments`,
+        fd,
+      )
+      const item = 'items' in a ? a.items[0] : a
+      if (!item) throw new Error('上传未返回附件信息')
+      emit('attached', item)
+
+      // 只有图片插进正文；其它类型放在附件区，正文里插一行链接反而碍眼。
+      if (item.mediaType.startsWith('image/')) {
+        insertText(`\n![${item.name}](${attachmentRef(item.id)})\n`)
+      }
+    } catch (e) {
+      emit('error', e instanceof Error ? e.message : '上传失败')
+    } finally {
+      uploading.value--
+    }
+  }
+  return null
+}
+
+/** 在光标处插入文本。 */
+function insertText(text: string) {
+  if (!vd.value) return
+  suppress = true
+  try {
+    vd.value.insertValue(text, true)
+    emit('update:modelValue', readValue())
+  } finally {
+    suppress = false
+  }
+}
+
+/**
+ * 读出正文 Markdown，并把附件的绝对地址还原成 attachment://<id>。
+ *
+ * 为什么需要还原：为了让图片能显示，渲染时（renderLinkDest / transform）
+ * 把 attachment://<id> 改写成了 /api/v1/attachments/<id>。但**存储必须
+ * 保留 attachment:// 形式**，否则：
+ *   - 换个部署前缀（挂到 /app/ 下）历史正文全废；
+ *   - 导出、复制正文到别处时，那些绝对路径指向的是这个实例，不是内容；
+ *   - 「附件被删 → 正文一眼看出碎图」这个能力也失效。
+ * 所以渲染出去是 URL，存回来是标记，写在一进一出两个点。
+ *
+ * 只还原本实例的接口前缀，不误伤用户正文里真实存在的外链。
+ */
+function readValue(): string {
+  const raw = vd.value?.getValue() ?? ''
+  return restoreAttachmentRefs(raw)
+}
+
+/**
+ * 给 lute 装上「把 attachment:// 渲染成真实 URL」的回调。
+ *
+ * 为什么要在 after 里手动设、而不是在 options 里配 renderers：
+ *   options.renderers 只被注册给 Md2HTML（预览区用）。wysiwyg 模式的
+ *   正文走的是 Md2VditorDOM / HTML2VditorDOM，两张渲染表都得单独设。
+ *
+ * 但光靠它不够：insertValue 在 wysiwyg 模式下是直接把 HTML 写进
+ * contenteditable，根本不经过 lute；粘贴同样。所以真正的兜底在
+ * rewriteAttachmentSrc()——它盯的是渲染完的 DOM。
+ */
+function installRenderers() {
+  const inst = (vd.value as unknown as { lute?: { SetJSRenderers?: (o: unknown) => void } })?.lute
+  if (!inst?.SetJSRenderers) return
+  const dest = (node: unknown, entering: boolean) => {
+    if (!entering) return ['', 1]
+    const raw = (node as { TokensStr?: () => string }).TokensStr?.() ?? ''
+    const m = /^attachment:\/\/([A-Za-z0-9_-]+)$/.exec(raw)
+    return [m ? attachmentURL(m[1]) : raw, 1]
+  }
+  try {
+    inst.SetJSRenderers({
+      renderers: {
+        Md2VditorDOM: { renderLinkDest: dest },
+        HTML2VditorDOM: { renderLinkDest: dest },
+        Md2VditorIRDOM: { renderLinkDest: dest },
+        HTML2VditorIRDOM: { renderLinkDest: dest },
+        Md2VditorSVDOM: { renderLinkDest: dest },
+        Md2HTML: { renderLinkDest: dest },
+      },
+    })
+  } catch {
+    // 装不上不该阻断编辑，rewriteAttachmentSrc 会兜住。
+  }
+}
+
+/**
+ * 把容器里 src 还是 attachment:// 的图片改成真实地址。
+ *
+ * 浏览器不认识 attachment:// 这个 scheme，直接挂在 <img src> 上会得到
+ *   net::ERR_UNKNOWN_URL_SCHEME
+ * 图片永远是破的，而且**不产生 JS 异常**，只表现为「图不显示」，
+ * 排查时极易误判成样式或权限问题。
+ *
+ * 为什么用 MutationObserver 而不是在各个入口各调一次：
+ *   会改动 DOM 的路径太多（初始渲染、setValue、insertValue、粘贴、
+ *   切换模式、撤销重做），逐个挂钩必然漏。观察器只看结果，
+ *   而且是幂等的——改完的 src 不再匹配前缀，不会自我循环。
+ */
+let observer: MutationObserver | null = null
+
+function rewriteAttachmentSrc() {
+  const root = host.value
+  if (!root) return
+  for (const img of root.querySelectorAll('img[src^="attachment://"]')) {
+    const m = /^attachment:\/\/([A-Za-z0-9_-]+)$/.exec(img.getAttribute('src') || '')
+    if (m) img.setAttribute('src', attachmentURL(m[1]))
+  }
+}
+
+function startObserver() {
+  stopObserver()
+  if (!host.value) return
+  observer = new MutationObserver(() => rewriteAttachmentSrc())
+  observer.observe(host.value, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['src'],
+  })
+  rewriteAttachmentSrc()
+}
+
+function stopObserver() {
+  observer?.disconnect()
+  observer = null
+}
+
+/** 切换模式。内容原样带过去。 */
+function switchMode(next: Mode) {
+  if (next === mode.value) return
+  // 用 readValue 而不是 getValue：重建时传进去的必须是 attachment://
+  // 形式，否则新实例的 contenteditable 里会带着上一个实例的绝对 URL。
+  const current = vd.value ? readValue() : props.modelValue
+  mode.value = next
+  build(current)
+}
+
+// 外部内容变化（切换任务、保存后回填）要同步进编辑器。
+// 只在值确实不同时写，避免打断正在输入的用户。
+watch(
+  () => props.modelValue,
+  (next) => {
+    const cur = readValue()
+    if (cur === next) return
+    suppress = true
+    try {
+      vd.value?.setValue(next ?? '')
+    } finally {
+      suppress = false
+    }
+  },
+)
+
+// 只有切换任务才重建：同一个编辑器实例跨任务复用会残留撤销栈，
+// 用户在新任务里按 Ctrl+Z 会看到上一条任务的内容。
+watch(
+  () => props.taskId,
+  () => build(props.modelValue ?? ''),
+)
+
+onMounted(() => build(props.modelValue ?? ''))
+onBeforeUnmount(destroy)
+</script>
+
+<template>
+  <div class="md">
+    <div class="md-head">
+      <div class="modes">
+        <button
+          class="chip"
+          type="button"
+          :class="{ on: mode === 'wysiwyg' }"
+          @click="switchMode('wysiwyg')"
+        >
+          所见即所得
+        </button>
+        <button class="chip" type="button" :class="{ on: mode === 'sv' }" @click="switchMode('sv')">
+          源码 / 预览
+        </button>
+      </div>
+      <span v-if="uploading" class="hint">上传中…</span>
+    </div>
+
+    <!--
+      资源加载失败时 Vditor 不会抛错，容器就那么空着。没这层兜底，
+      用户看到的是一个空的灰框，不知道是加载中还是坏了，也没法自救
+      （正文还在，但改不了）。降级成纯文本框至少能继续编辑。
+    -->
+    <div v-if="initError" class="fallback">
+      <p class="err">{{ initError }}</p>
+      <textarea
+        class="ta"
+        :value="modelValue"
+        placeholder="编辑器资源加载失败，已降级为纯文本编辑"
+        @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
+      />
+    </div>
+    <div v-show="!initError" ref="host" class="md-host" />
+  </div>
+</template>
+
+<style scoped>
+.md {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.md-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modes {
+  display: flex;
+  gap: 6px;
+}
+
+.chip {
+  padding: 3px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chip.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hint {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.err {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--danger-soft, #fdecec);
+  border: 1px solid var(--danger, #d9534f);
+  border-radius: var(--radius-sm);
+  color: var(--danger-text, #a33);
+  font-size: 12.5px;
+}
+
+.ta {
+  width: 100%;
+  min-height: 240px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+/*
+  高度交给 Vditor 自己管（配置里设了 height），这里只保证宽度铺满
+  且边框跟主题一致。Vditor 会往这个容器里塞自己的 .vditor 节点。
+*/
+.md-host {
+  width: 100%;
+}
+
+.md-host :deep(.vditor) {
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.md-host :deep(.vditor-reset) {
+  font-size: 13.5px;
+}
+
+/*
+  分屏模式在窄于 520px 时会变成左右各约一半，源码和预览都读不了。
+  详情栏放宽到 420px 后基本够用，但在笔记本 1280 宽加侧栏的情况下
+  仍可能不够。这里给一个明确的降级：窄时只显示源码，预览交给
+  工具栏的眼睛按钮手动切换，而不是给两块都不能用的半栏。
+*/
+.md-host :deep(.vditor-sv) {
+  min-width: 0;
+}
+
+@media (max-width: 1360px) {
+  .md-host :deep(.vditor-sv .vditor-preview) {
+    display: none;
+  }
+
+  .md-host :deep(.vditor-sv) {
+    width: 100% !important;
+  }
+}
+</style>

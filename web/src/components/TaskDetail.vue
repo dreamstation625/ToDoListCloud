@@ -9,9 +9,19 @@
  * 同一次提交里），前端照做，避免出现「改了排期又完成」的歧义顺序。
  */
 import { computed, ref, watch } from 'vue'
+import MarkdownEditor from '@/components/MarkdownEditor.vue'
+import AttachmentPanel from '@/components/AttachmentPanel.vue'
 import { api } from '@/lib/api'
 import { formatPlan } from '@/lib/datetime'
-import { STATUS_LABEL, isOpen, type ProjectNode, type Task, type TaskStatus } from '@/lib/types'
+import {
+  STATUS_LABEL,
+  attachmentRef,
+  isOpen,
+  type Attachment,
+  type ProjectNode,
+  type Task,
+  type TaskStatus,
+} from '@/lib/types'
 import { useWorkbenchStore } from '@/stores/workbench'
 
 const props = defineProps<{
@@ -41,6 +51,23 @@ const saving = ref(false)
 const err = ref('')
 const okHint = ref('')
 
+// 附件列表。切换任务时重新拉，上传/移除后也重新拉——
+// 让服务端作为唯一事实来源，不在前端猜预览状态怎么变。
+const attachments = ref<Attachment[]>([])
+const attErr = ref('')
+
+async function loadAttachments() {
+  attErr.value = ''
+  try {
+    const res = await api.get<{ items: Attachment[] }>(`/api/v1/tasks/${props.task.id}/attachments`)
+    attachments.value = res.items ?? []
+  } catch (e) {
+    // 附件拉取失败不该让整个详情面板不可用：正文和字段还能改。
+    attErr.value = e instanceof Error ? e.message : '附件加载失败'
+    attachments.value = []
+  }
+}
+
 // 切换不同任务时重置本地编辑态，否则会带着上一条的内容。
 watch(
   () => props.task.id,
@@ -56,8 +83,21 @@ watch(
     estimate.value = props.task.estimateMinutes?.toString() ?? ''
     err.value = ''
     okHint.value = ''
+    void loadAttachments()
   },
+  { immediate: true },
 )
+
+/** 编辑器上传/粘贴成功后刷新附件区。 */
+function onAttached() {
+  void loadAttachments()
+}
+
+/** 把附件引用插进正文。 */
+function insertAttachment(a: Attachment) {
+  const md = `\n![${a.name}](${attachmentRef(a.id)})\n`
+  body.value = `${body.value}${md}`
+}
 
 /** 把绝对时刻转成 datetime-local 需要的本地无时区格式。 */
 function toLocalInput(iso: string): string {
@@ -181,8 +221,24 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
     </div>
 
     <div class="field">
-      <label for="t-body">备注</label>
-      <textarea id="t-body" v-model="body" class="input area" rows="4" placeholder="支持 Markdown" />
+      <label>备注</label>
+      <MarkdownEditor
+        v-model="body"
+        :task-id="props.task.id"
+        @attached="onAttached"
+        @error="(m) => (err = m)"
+      />
+    </div>
+
+    <div class="field">
+      <AttachmentPanel
+        :task-id="props.task.id"
+        :items="attachments"
+        @changed="onAttached"
+        @insert="insertAttachment"
+        @error="(m) => (attErr = m)"
+      />
+      <p v-if="attErr" class="hint err-text">{{ attErr }}</p>
     </div>
 
     <div class="field">
@@ -336,6 +392,10 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
   margin: 4px 0 0;
   color: var(--text-faint);
   font-size: 12px;
+}
+
+.err-text {
+  color: var(--danger);
 }
 
 .actions {

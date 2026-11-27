@@ -159,3 +159,105 @@ export const SORT_OPTIONS = [
 export function isOpen(status: TaskStatus): boolean {
   return status === 'not_started' || status === 'in_progress'
 }
+
+/**
+ * 附件预览状态。
+ *
+ * `pending` 表示 Office 文档正在转换；`unsupported` 是「当前实例没有
+ * 转换器」或「这个格式根本不支持」，两种情况界面上都给下载入口。
+ * 不要把它当成错误——能下载就还有救。
+ */
+export type PreviewState = 'none' | 'pending' | 'ready' | 'failed' | 'unsupported'
+
+export interface Attachment {
+  id: string
+  taskId: string
+  name: string
+  mediaType: string
+  sizeBytes: number
+  sha256: string
+  previewState: PreviewState
+  createdAt: string
+  /** 下载地址（相对路径），已由后端填好。 */
+  url?: string
+  /** 预览地址；仅 previewState 为 ready 时才有。 */
+  previewUrl?: string
+}
+
+/** 正文里引用的附件写法。前后端共用这一处，避免两边各写一遍。 */
+export function attachmentRef(id: string): string {
+  return `attachment://${id}`
+}
+
+/**
+ * 正文引用的正则。带 g 标志的正则是有状态的（lastIndex），
+ * 每次使用都新建一个，别放到模块级常量里共用。
+ */
+export const ATTACHMENT_REF_RE = /attachment:\/\/([A-Za-z0-9_-]+)/g
+
+/**
+ * 把 attachment://<id> 换成浏览器能直接访问的地址。
+ *
+ * 正文里为什么不直接存这个路径：
+ *   - 换个部署前缀（挂在 /app/ 下）就全挂；
+ *   - 存 id 才能做到「附件被删 → 正文里一眼看出碎图」；
+ *   - 复制正文到别处时，attachment:// 这个标记本身是有意义的。
+ *
+ * 为什么指向下载接口而不是 /preview：
+ *   /preview 只在 previewState=ready 时存在，它是给 Office 转 PDF 这类
+ *   「需要转换才能显示」的格式准备的。而正文里的图本来就是图片，
+ *   原始字节直接就能渲染，绕一圈反而多一个失败点——转换器挂了、
+ *   状态还是 pending 时，正文里的图会莫名其妙裂掉。
+ *   下载接口的 Content-Disposition 是 attachment，但那个头只影响
+ *   顶层导航，<img>/<video> 取字节时不会触发下载。
+ */
+export function attachmentURL(id: string): string {
+  return `/api/v1/attachments/${id}`
+}
+
+/**
+ * 反向识别：把渲染用的绝对地址还原回 attachment://<id>。
+ *
+ * 保存时必须还原，见 MarkdownEditor.readValue 的注释。这里允许可选前
+ * 缀（BASE_URL 或反代加的前缀），否则部署在子路径下时历史正文就还原
+ * 不回去了。
+ */
+export const ATTACHMENT_URL_RE = /(?:^|["'(])(?:[\w-]+\/)*?api\/v1\/attachments\/([A-Za-z0-9_-]+)(?=[)"']|$)/g
+
+/**
+ * 把渲染出的 HTML / Markdown 里的附件绝对地址还原成 attachment://<id>。
+ * 单独导出是因为测试需要直接验证这个转换，不必挂个 DOM 跑。
+ */
+export function restoreAttachmentRefs(text: string): string {
+  if (!text) return ''
+  return text.replace(ATTACHMENT_URL_RE, (m, id) => {
+    // 保留原始的前缀引号，只替换地址本体。
+    const quote = m.slice(0, m.length - m.replace(/^["'(]/, '').length)
+    return `${quote}attachment://${id}`
+  })
+}
+
+/** 正文里引用到的附件 id 列表，用于「删除前提示引用影响」。 */
+export function referencedAttachmentIds(body: string): string[] {
+  const out = new Set<string>()
+  for (const m of (body || '').matchAll(ATTACHMENT_REF_RE)) out.add(m[1])
+  return [...out]
+}
+
+/** 按扩展名判断能否用 <img> / <video> 等原生标签渲染。 */
+export function previewKind(mediaType: string): 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'none' {
+  if (mediaType.startsWith('image/')) return 'image'
+  if (mediaType.startsWith('video/')) return 'video'
+  if (mediaType.startsWith('audio/')) return 'audio'
+  if (mediaType === 'application/pdf') return 'pdf'
+  if (mediaType === 'text/plain' || mediaType === 'text/markdown') return 'text'
+  return 'none'
+}
+
+/** 人类可读的文件大小。 */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
