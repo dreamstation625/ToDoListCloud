@@ -56,6 +56,10 @@ jobs:
 
   backend:
     name: 后端校验
+    # 必须等前端把 web/dist 上传完，否则 go:embed 找不到 dist，
+    # 且 download-artifact 会报 Artifact not found。缺了这行两个 job 会并行，
+    # 成败取决于时序，表现为随机失败。
+    needs: frontend
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
