@@ -6,16 +6,18 @@ GitHub 没有「保留最近 N 条运行记录」的开关：retention-days 控�
 
 设计约束：
   - 只删 status=completed 的记录。删 in_progress / queued 会把正在跑的运行掐断。
-  - 排除 SELF 指定的 workflow，否则清理任务会把自己删到消失，再也无法运行。
+  - 排除自身 workflow，否则清理任务会把自己删到消失，再也无法运行。
     它自己的记录靠后续运行自然回收。
   - 只处理 state=active 的 workflow，停用的 workflow 不会有新记录。
 
 环境变量：
-  GH_TOKEN  具备 actions:write 的令牌（workflow 里用 github.token 即可）
-  REPO      owner/repo
-  KEEP      每个 workflow 保留的条数，默认 10
-  SELF      自身 workflow 的名称，需要排除
-  DRY_RUN   设为 1 时只打印计划，不实际删除
+  GH_TOKEN 具备 actions:write 的令牌（workflow 里用 github.token 即可）
+  REPO     owner/repo
+  KEEP     每个 workflow 保留的条数，默认 10
+  SELF_ID  自身 workflow 的文件名（不含 .github/workflows/ 与 .yml），
+           例如 prune-runs。用文件名而非 name 字段，因为 name 在发生过
+           解析失败的记录里会变成文件路径。
+  DRY_RUN  设为 1 时只打印计划，不实际删除
 
 退出码：0 表示全部成功；1 表示有删除请求失败。
 """
@@ -52,10 +54,29 @@ def api(method: str, path: str, token: str) -> tuple[int, object]:
         return exc.code, None
 
 
+def is_self(workflow: dict, self_id: str) -> bool:
+    """判断某个 workflow 是否就是当前正在运行的这一个。
+
+    self_id 传的是调用方期望排除的 workflow 文件名（不含 .github/workflows/
+    前缀，例如 "prune-runs"）。
+
+    不能只比 name：API 返回的 name 在部分情况下是文件路径
+    （发生过解析失败的 workflow，name 就是
+    ".github/workflows/prune-runs.yml"），只比 name 会漏掉自己，
+    导致清理任务把自己的记录删光后再也跑不起来。因此 path 与 name 都比对。
+    """
+    if not self_id:
+        return False
+    want_path = f".github/workflows/{self_id}.yml"
+    name = (workflow.get("name") or "").strip()
+    path = (workflow.get("path") or "").strip()
+    return name == self_id or name == want_path or path == want_path
+
+
 def main() -> int:
     token = os.environ.get("GH_TOKEN", "").strip()
     repo = os.environ.get("REPO", "").strip()
-    self_name = os.environ.get("SELF", "").strip()
+    self_id = os.environ.get("SELF_ID", "").strip()
     dry_run = os.environ.get("DRY_RUN", "") == "1"
 
     if not token:
@@ -82,7 +103,7 @@ def main() -> int:
     targets = [
         wf
         for wf in data.get("workflows", [])
-        if wf.get("state") == "active" and wf.get("name") != self_name
+        if wf.get("state") == "active" and not is_self(wf, self_id)
     ]
 
     if not targets:

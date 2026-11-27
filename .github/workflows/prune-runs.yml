@@ -41,6 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # 排除自身：否则会把自己删到消失，之后再也跑不起来。
-          # 本 workflow 自己的记录靠后续运行自然回收。
-          SELF: ${{ github.workflow }}
+          # 传文件名而不是 workflow 名称，因为发生过解析失败的 workflow
+          # 在 API 里的 name 会变成文件路径，按名称比对会漏掉。
+          SELF_ID: prune-runs
         run: python3 scripts/prune-actions-runs.py
