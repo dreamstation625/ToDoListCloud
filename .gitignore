@@ -30,3 +30,6 @@ node_modules/
 .vs/
 .DS_Store
 Thumbs.db
+
+# WorkBuddy workspace memory (local only)
+/.workbuddy/
