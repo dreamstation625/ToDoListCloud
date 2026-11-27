@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -75,6 +76,10 @@ type MigrateOptions struct {
 	SnapshotDir string
 	// AppVersion 写入快照文件名，便于回退时确认对应版本。
 	AppVersion string
+	// SnapshotKeep 是快照保留份数。<=0 表示不清理。
+	// 快照是一份完整的数据库副本，不设上限会随升级次数量无限膨胀，
+	// 把数据盘吃满之后下一次迁移连快照都写不出来，反而堵死升级。
+	SnapshotKeep int
 	// Logf 用于输出进度，可为 nil。
 	Logf func(format string, args ...any)
 }
@@ -128,6 +133,18 @@ func Migrate(p *Pools, opts MigrateOptions) (MigrateResult, error) {
 	}
 	res.SnapshotPath = snap
 	logf("迁移前快照已生成: %s", snap)
+
+	// 先轮转旧快照，再执行迁移：若迁移失败，本次这份快照一定还在，
+	// 不会被清理逻辑误删（它是最新的一份，本身就在保留窗口内）。
+	if opts.SnapshotKeep > 0 {
+		removed, err := pruneSnapshots(opts.SnapshotDir, opts.SnapshotKeep)
+		if err != nil {
+			// 清理失败不影响迁移安全，只记一条日志，不阻断启动。
+			logf("清理旧快照失败（不影响迁移）: %v", err)
+		} else if len(removed) > 0 {
+			logf("已清理 %d 份旧快照: %v", len(removed), removed)
+		}
+	}
 
 	for _, m := range pending {
 		logf("执行迁移 %04d_%s", m.Version, m.Name)
@@ -229,6 +246,50 @@ func snapshotDatabase(db *sql.DB, dbPath, snapshotDir, appVersion string, nextVe
 		return "", fmt.Errorf("快照完整性检查未通过: %s", integrity)
 	}
 	return target, nil
+}
+
+// snapshotPrefix 是迁移快照的文件名前缀，轮转时据此识别，避免误删用户手动放进来的文件。
+const snapshotPrefix = "pre-migrate-"
+
+// pruneSnapshots 只保留最近 keep 份迁移快照，返回被删除的文件名。
+//
+// 只处理符合 pre-migrate-*.sqlite 命名的文件，目录里其它东西一律不碰。
+// 按文件名排序即可代表时间顺序：文件名里的时间戳是 20060102-150405，
+// 字典序与时间序一致，不依赖 mtime（复制/恢复会打乱 mtime）。
+func pruneSnapshots(dir string, keep int) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, snapshotPrefix) && strings.HasSuffix(name, ".sqlite") {
+			names = append(names, name)
+		}
+	}
+	if len(names) <= keep {
+		return nil, nil
+	}
+
+	sort.Strings(names)
+	stale := names[:len(names)-keep]
+
+	var removed []string
+	for _, name := range stale {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			return removed, fmt.Errorf("删除快照 %s: %w", name, err)
+		}
+		removed = append(removed, name)
+	}
+	return removed, nil
 }
 
 func ensureLeadingSlash(p string) string {

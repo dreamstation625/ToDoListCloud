@@ -27,6 +27,11 @@ RUN apk add --no-cache ca-certificates tzdata && \
 WORKDIR /data
 COPY bin/todolistcloud-linux-amd64 /usr/local/bin/todolistcloud
 
+# COPY 原样保留源文件的权限位。Windows 上构建、或产物经 scp/压缩包中转后，
+# 可执行位经常丢失（实测踩过：镜像能构建成功，但容器启动即
+# `exec: permission denied`）。在这里显式补一次，不依赖外部构建产物的权限。
+RUN chmod 0755 /usr/local/bin/todolistcloud
+
 # 数据目录固定为 /data，挂载后任务、附件、备份都在这里，更新镜像不丢数据。
 # 数据目录必须是本地卷：WAL 依赖同目录的共享内存文件，网络盘不可用。
 VOLUME ["/data"]
@@ -36,6 +41,12 @@ ENV TODOLIST_DATA_DIR=/data \
     TODOLIST_SECURE_COOKIE=true \
     TODOLIST_TRUST_PROXY=false \
     TODOLIST_TIMEZONE=Asia/Shanghai
+
+# 默认值面向「反代终止 HTTPS」这一正式部署形态，Secure Cookie 与会话 Cookie 名
+# 都按 HTTPS 走。直接用 http:// 访问容器时必须覆盖 TODOLIST_SECURE_COOKIE=false，
+# 否则浏览器会丢弃带 Secure 的 Cookie，表现为「登录返回成功但立刻掉回登录页」。
+# 实测：Secure 打开时会话 Cookie 名为 __Host-tdc_session（浏览器强制要求
+# Secure + Path=/ + 无 Domain），关闭时退化为 tdc_session。
 
 USER app
 EXPOSE 8080

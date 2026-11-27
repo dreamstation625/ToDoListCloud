@@ -1,0 +1,44 @@
+# ToDoListCloud 反向代理配置（Caddy）
+#
+# 用法：替换 todo.example.com 与邮箱后存为 /etc/caddy/Caddyfile。
+# 说明与验收步骤见同目录 README.md。
+
+{
+	email admin@example.com
+}
+
+todo.example.com {
+	encode zstd gzip
+
+	# 与应用的 TODOLIST_MAX_UPLOAD_MB 保持一致，否则超限请求会被反代
+	# 先以 413 挡掉，前端拿到的是反代错误页而不是应用的 JSON 错误体。
+	request_body {
+		max_size 100MB
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+
+		transport http {
+			read_timeout 10m
+			write_timeout 10m
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/todo.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}

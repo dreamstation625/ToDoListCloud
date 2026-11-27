@@ -1,0 +1,18 @@
+[Unit]
+Description=Caddy (ToDoListCloud 反向代理)
+Documentation=https://caddyserver.com/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 用 run 而不是 start：run 在前台运行，便于 systemd 托管与日志收集。
+ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=1048576
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target

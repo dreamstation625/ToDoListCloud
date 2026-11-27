@@ -55,9 +55,10 @@ func bootstrap() (config.Config, *db.Pools, error) {
 		return config.Config{}, nil, fmt.Errorf("打开数据库: %w", err)
 	}
 	if _, err := db.Migrate(pools, db.MigrateOptions{
-		DBPath:      cfg.DBPath(),
-		SnapshotDir: cfg.SnapshotDir(),
-		AppVersion:  version,
+		DBPath:       cfg.DBPath(),
+		SnapshotDir:  cfg.SnapshotDir(),
+		AppVersion:   version,
+		SnapshotKeep: cfg.SnapshotKeep,
 	}); err != nil {
 		pools.Close()
 		return config.Config{}, nil, fmt.Errorf("数据库迁移失败: %w", err)

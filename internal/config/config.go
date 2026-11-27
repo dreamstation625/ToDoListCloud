@@ -30,6 +30,8 @@ type Config struct {
 	MaxUploadBytes int64
 	// 回收站保留天数。
 	TrashRetentionDays int
+	// 迁移前快照保留份数。快照是全库副本，无上限会随升级无限膨胀。
+	SnapshotKeep int
 	// 我的一天逾期列表默认条数。
 	OverdueLimit int
 	// 日志配置。
@@ -49,6 +51,7 @@ func Load() (Config, error) {
 		TimeZone:           env("TODOLIST_TIMEZONE", "Asia/Shanghai"),
 		MaxUploadBytes:     envInt64("TODOLIST_MAX_UPLOAD_MB", 100) * 1024 * 1024,
 		TrashRetentionDays: int(envInt64("TODOLIST_TRASH_DAYS", 30)),
+		SnapshotKeep:       int(envInt64("TODOLIST_SNAPSHOT_KEEP", 5)),
 		OverdueLimit:       int(envInt64("TODOLIST_OVERDUE_LIMIT", 10)),
 		LogMaxBytes:        envInt64("TODOLIST_LOG_MAX_MB", 20) * 1024 * 1024,
 		LogBackups:         int(envInt64("TODOLIST_LOG_BACKUPS", 5)),
@@ -100,6 +103,12 @@ func (c Config) validate() error {
 	}
 	if c.TrashRetentionDays <= 0 {
 		return errors.New("回收站保留天数必须为正数")
+	}
+	if c.SnapshotKeep <= 0 {
+		return errors.New("迁移快照保留份数必须为正数")
+	}
+	if c.SnapshotKeep > 50 {
+		return errors.New("迁移快照保留份数不应超过 50，单份快照就是一份全库副本")
 	}
 	if c.PublicURL != "" && !strings.HasPrefix(c.PublicURL, "http") {
 		return fmt.Errorf("外部地址 %q 必须以 http 或 https 开头", c.PublicURL)

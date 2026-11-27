@@ -134,9 +134,10 @@ func runServe(args []string) error {
 	defer pools.Close()
 
 	res, err := db.Migrate(pools, db.MigrateOptions{
-		DBPath:      cfg.DBPath(),
-		SnapshotDir: cfg.SnapshotDir(),
-		AppVersion:  version,
+		DBPath:       cfg.DBPath(),
+		SnapshotDir:  cfg.SnapshotDir(),
+		AppVersion:   version,
+		SnapshotKeep: cfg.SnapshotKeep,
 		Logf: func(format string, a ...any) {
 			log.Info(fmt.Sprintf(format, a...))
 		},

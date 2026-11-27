@@ -1,0 +1,64 @@
+# systemd 服务单元示例。
+#
+# 用法：
+#   sudo install -m 0644 todolistcloud.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now todolistcloud
+#
+# 说明：
+# - 专用系统账号运行，不使用 root。
+# - 数据目录与程序目录分离，升级只替换二进制，不碰数据。
+# - 应用只监听回环地址，公网入口由反向代理提供 HTTPS。
+
+[Unit]
+Description=ToDoListCloud
+Documentation=https://github.com/dreamstation625/ToDoListCloud
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=todolistcloud
+Group=todolistcloud
+
+# 正式部署应把二进制放在 /usr/local/bin，数据放在 /var/lib。
+ExecStart=/usr/local/bin/todolistcloud serve
+
+Environment=TODOLIST_DATA_DIR=/var/lib/todolistcloud
+# 只监听本机：公网入口交给反向代理，避免明文端口被直连绕过 HTTPS。
+Environment=TODOLIST_LISTEN=127.0.0.1:8080
+Environment=TODOLIST_PUBLIC_URL=https://todo.example.com
+# 反代会透传 X-Forwarded-For，开启后登录失败限流才能按真实来源 IP 计数。
+Environment=TODOLIST_TRUST_PROXY=true
+# HTTPS 部署必须为 true，会话 Cookie 才会带 Secure。
+Environment=TODOLIST_SECURE_COOKIE=true
+Environment=TODOLIST_TIMEZONE=Asia/Shanghai
+Environment=TODOLIST_LOG_MAX_MB=20
+Environment=TODOLIST_LOG_BACKUPS=5
+# 迁移前快照保留份数。快照是全库副本，不设上限会随升级无限膨胀。
+Environment=TODOLIST_SNAPSHOT_KEEP=5
+
+Restart=on-failure
+RestartSec=5s
+
+# 停服时给正在进行的请求留出收尾时间，应用自身会优雅关闭。
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# 加固：只允许写数据目录和临时目录。
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/todolistcloud
+
+[Install]
+WantedBy=multi-user.target
