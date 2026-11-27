@@ -106,7 +106,17 @@ registry_token() {
     # 认证接口会把原因写在 details 里，例如 incorrect username or password。
     local detail
     detail="$(printf '%s' "$response" | sed -n 's/.*"details":"\([^"]*\)".*/\1/p')"
-    die "获取 registry token 失败: ${detail:-${response:0:120}}"
+    detail="${detail:-${response:0:120}}"
+
+    # 令牌有效但权限范围不足时，token 里显示的 scope 会缺少 delete。
+    # 这是配置问题而非代码问题，必须给出可操作的提示，避免被当成偶发故障。
+    if printf '%s' "$detail" | grep -qi "insufficient scope"; then
+      die "令牌权限不足：${detail}
+  DOCKERHUB_TOKEN 缺少 Delete 权限。请到 Docker Hub
+  Account settings -> Personal access tokens 重新生成令牌，
+  并勾选 Read & Write & Delete（只勾 Read & Write 无法删除镜像）。"
+    fi
+    die "获取 registry token 失败: ${detail}"
   fi
 
   printf '%s' "$response" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'

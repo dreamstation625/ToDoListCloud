@@ -158,6 +158,8 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: 清理无标签镜像
+        # continue-on-error：清理失败不应让整轮发布变红，但下面的脚本会
+        # 以退出码 1 标记，日志里能看到真实原因（如令牌缺少 Delete 权限）。
         continue-on-error: true
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
@@ -166,9 +168,11 @@ jobs:
         run: |
           repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
           if [ -z "${PREVIOUS}" ]; then
-            echo "没有历史 dev 镜像，跳过清理"
+            # 只有上一步确实没读到 digest 才是「首次推送」。
+            echo "首次推送该标签，没有需要清理的旧镜像"
             exit 0
           fi
+          echo "清理被覆盖的旧镜像 ${PREVIOUS}"
           scripts/docker-hub-prune.sh delete "$repo" "$PREVIOUS"
 
   prerelease:
