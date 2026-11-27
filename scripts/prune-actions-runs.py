@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""按 workflow 清理 GitHub Actions 运行记录，每个 workflow 只保留最近 N 条。
+
+GitHub 没有「保留最近 N 条运行记录」的开关：retention-days 控制的是
+产物与日志的保存天数，不控制运行列表的条目数。因此只能调用 API 删除。
+
+设计约束：
+  - 只删 status=completed 的记录。删 in_progress / queued 会把正在跑的运行掐断。
+  - 排除自身 workflow，否则清理任务会把自己删到消失，再也无法运行。
+    它自己的记录靠后续运行自然回收。
+  - 只处理 state=active 的 workflow，停用的 workflow 不会有新记录。
+
+环境变量：
+  GH_TOKEN 具备 actions:write 的令牌（workflow 里用 github.token 即可）
+  REPO     owner/repo
+  KEEP     每个 workflow 保留的条数，默认 10
+  SELF_ID  自身 workflow 的文件名（不含 .github/workflows/ 与 .yml），
+           例如 prune-runs。用文件名而非 name 字段，因为 name 在发生过
+           解析失败的记录里会变成文件路径。
+  DRY_RUN  设为 1 时只打印计划，不实际删除
+
+退出码：0 表示全部成功；1 表示有删除请求失败。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+API = "https://api.github.com"
+
+
+def api(method: str, path: str, token: str) -> tuple[int, object]:
+    """调用 GitHub REST API，返回 (状态码, 解析后的 JSON 或 None)。"""
+    req = urllib.request.Request(
+        API + path,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "todolistcloud-prune-runs",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = resp.read()
+            # DELETE 成功返回 204，没有响应体。
+            return resp.status, json.loads(body) if body.strip() else None
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+
+
+def is_self(workflow: dict, self_id: str) -> bool:
+    """判断某个 workflow 是否就是当前正在运行的这一个。
+
+    self_id 传的是调用方期望排除的 workflow 文件名（不含 .github/workflows/
+    前缀，例如 "prune-runs"）。
+
+    不能只比 name：API 返回的 name 在部分情况下是文件路径
+    （发生过解析失败的 workflow，name 就是
+    ".github/workflows/prune-runs.yml"），只比 name 会漏掉自己，
+    导致清理任务把自己的记录删光后再也跑不起来。因此 path 与 name 都比对。
+    """
+    if not self_id:
+        return False
+    want_path = f".github/workflows/{self_id}.yml"
+    name = (workflow.get("name") or "").strip()
+    path = (workflow.get("path") or "").strip()
+    return name == self_id or name == want_path or path == want_path
+
+
+def main() -> int:
+    token = os.environ.get("GH_TOKEN", "").strip()
+    repo = os.environ.get("REPO", "").strip()
+    self_id = os.environ.get("SELF_ID", "").strip()
+    dry_run = os.environ.get("DRY_RUN", "") == "1"
+
+    if not token:
+        print("错误: 缺少环境变量 GH_TOKEN", file=sys.stderr)
+        return 2
+    if not repo or "/" not in repo:
+        print("错误: REPO 必须形如 owner/repo", file=sys.stderr)
+        return 2
+
+    try:
+        keep = int(os.environ.get("KEEP", "10"))
+    except ValueError:
+        print("错误: KEEP 必须是整数", file=sys.stderr)
+        return 2
+    if keep < 1:
+        print("错误: KEEP 至少为 1", file=sys.stderr)
+        return 2
+
+    code, data = api("GET", f"/repos/{repo}/actions/workflows?per_page=100", token)
+    if code != 200 or not isinstance(data, dict):
+        print(f"错误: 读取 workflow 列表失败 (HTTP {code})", file=sys.stderr)
+        return 1
+
+    targets = [
+        wf
+        for wf in data.get("workflows", [])
+        if wf.get("state") == "active" and not is_self(wf, self_id)
+    ]
+
+    if not targets:
+        print("没有需要清理的 workflow")
+        return 0
+
+    total_deleted = 0
+    failures = 0
+
+    for wf in targets:
+        wf_id = wf["id"]
+        name = wf.get("name") or str(wf_id)
+
+        code, runs = api(
+            "GET",
+            f"/repos/{repo}/actions/workflows/{wf_id}/runs"
+            f"?per_page=100&status=completed",
+            token,
+        )
+        if code != 200 or not isinstance(runs, dict):
+            print(f"{name}: 读取运行记录失败 (HTTP {code})，跳过")
+            failures += 1
+            continue
+
+        # 接口按创建时间倒序返回，前 keep 条保留。
+        items = runs.get("workflow_runs", [])
+        stale = [
+            r for r in items[keep:]
+            # 双保险：即便 status 筛选参数失效，也不碰没跑完的。
+            if r.get("status") == "completed"
+        ]
+
+        if not stale:
+            print(f"{name}: 无需清理（共 {len(items)} 条）")
+            continue
+
+        deleted = 0
+        for run in stale:
+            run_id = run["id"]
+            if dry_run:
+                print(f"{name}: [dry-run] 将删除 run {run_id}")
+                deleted += 1
+                continue
+
+            code, _ = api("DELETE", f"/repos/{repo}/actions/runs/{run_id}", token)
+            # 204 表示删除成功；404 说明已被别处删除，同样视为达成目标。
+            if code in (204, 404):
+                deleted += 1
+            else:
+                print(f"{name}: 删除 run {run_id} 失败 (HTTP {code})", file=sys.stderr)
+                failures += 1
+
+        print(f"{name}: 保留 {keep} 条，删除 {deleted} 条")
+        total_deleted += deleted
+
+    print("-" * 40)
+    suffix = "（dry-run，未实际删除）" if dry_run else ""
+    print(f"共处理 {len(targets)} 个 workflow，删除 {total_deleted} 条记录{suffix}")
+    if failures:
+        print(f"有 {failures} 个操作失败", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

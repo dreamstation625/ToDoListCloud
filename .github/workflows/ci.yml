@@ -1,0 +1,94 @@
+name: CI
+
+# 日常校验：每次推送到 main / dev，以及针对 main / dev 的 PR。
+# 只做「能不能编译、能不能过测试」，不产出任何发布物。
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+# 同一分支连续推送时取消上一轮，避免排队堆积。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.3"
+  NODE_VERSION: "22"
+
+jobs:
+  # 前端单独一个 job：Go 的 go:embed 依赖 web/dist，
+  # 没有产物时 go vet / go test 会在 setup 阶段直接失败。
+  frontend:
+    name: 前端构建
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # 用 ci 而不是 install：严格按 lock 文件安装，lock 不一致直接失败。
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 类型检查与构建
+        run: npm run build
+
+      - name: 上传前端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          # 前端产物是中间品，只给后续 job 用，一天后即可清理。
+          retention-days: 1
+          if-no-files-found: error
+
+  backend:
+    name: 后端校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: 下载前端产物
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      # 顺序有讲究：gofmt 与 build 不依赖前端产物，
+      # 但 vet 和 test 会编译 web 包，必须在 dist 到位之后再跑。
+      - name: 格式检查
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "以下文件的格式不符合 gofmt："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: 静态检查
+        run: go vet ./...
+
+      - name: 单元与集成测试
+        run: go test ./... -count=1
+
+      - name: 编译冒烟
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o /tmp/todolistcloud ./cmd/todolistcloud
+          /tmp/todolistcloud version

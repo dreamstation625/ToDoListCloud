@@ -1,0 +1,47 @@
+name: Prune Runs
+
+# 清理运行记录，每个 workflow 各自保留最近 10 条。
+#
+# 为什么需要单独一个 workflow：GitHub 没有「保留最近 N 条运行记录」的开关。
+# retention-days 控制的是产物与日志的保存天数，不控制列表条目数，要限条数
+# 只能调用 REST API 删除。逻辑在 scripts/prune-actions-runs.py，便于本地验证。
+#
+# 为什么用定时而不是跟着 push 跑：清理任务自身也是一次运行记录，
+# 挂在 push 上会不断产生新记录，反而增加负担。
+on:
+  schedule:
+    # 每天 UTC 18:30，即北京时间 02:30，避开白天的提交高峰。
+    - cron: "30 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  # 删除运行记录需要 actions:write，其余只读。
+  actions: write
+  contents: read
+
+concurrency:
+  group: prune-runs
+  cancel-in-progress: false
+
+env:
+  KEEP: "10"
+
+jobs:
+  prune:
+    # 这里不能写 ${{ env.KEEP }}：jobs.<job_id>.name 不支持 env 上下文，
+    # 写了会导致整个 workflow 解析失败（表现为运行记录里 jobs 为空）。
+    name: 清理运行记录
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 清理运行记录
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # 排除自身：否则会把自己删到消失，之后再也跑不起来。
+          # 传文件名而不是 workflow 名称，因为发生过解析失败的 workflow
+          # 在 API 里的 name 会变成文件路径，按名称比对会漏掉。
+          SELF_ID: prune-runs
+        run: python3 scripts/prune-actions-runs.py

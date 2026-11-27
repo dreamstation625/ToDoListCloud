@@ -1,0 +1,229 @@
+name: Dev Release
+
+# dev 分支发布：推到 dev 就产出 dev 标签的 Docker 镜像和一条 dev 预发布。
+# 预发布（prerelease）不会占用「最新正式版」，也不会被 latest 覆盖。
+on:
+  push:
+    branches: [dev]
+  # 允许手动重跑一次，方便验证流水线本身。
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# dev 连续推送只保留最后一轮，避免旧提交的镜像覆盖新的。
+concurrency:
+  group: dev-release
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.3"
+  NODE_VERSION: "22"
+  IMAGE_NAME: todolistcloud
+  # Docker Hub 上的 dev 标签名。固定使用 dev，覆盖推送。
+  DOCKER_DEV_TAG: dev
+  # GitHub 预发布的标签名。固定 dev-<分支短名>，重复发布时更新同一条。
+  RELEASE_TAG: dev-build
+
+jobs:
+  frontend:
+    name: 前端构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  verify:
+    name: 校验与编译
+    needs: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: 测试
+        run: go test ./... -count=1
+
+      - name: 静态检查
+        run: go vet ./...
+
+      # dev 也出 Linux 二进制，用来验证 Docker 里跑的就是这一份。
+      - name: 编译 Linux x64
+        env:
+          # dev 版本的版本号带上提交号，便于和镜像内容对上。
+          VERSION: dev-${{ github.sha }}
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags "-s -w \
+              -X main.version=${VERSION::12} \
+              -X main.commit=${GITHUB_SHA::8} \
+              -X main.builtAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o bin/todolistcloud-linux-amd64 ./cmd/todolistcloud
+          file bin/todolistcloud-linux-amd64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-linux
+          path: bin/todolistcloud-linux-amd64
+          retention-days: 3
+          if-no-files-found: error
+
+  docker:
+    name: 推送 dev 镜像
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # 与正式发布共用同一个 environment，因此共用同一组凭据。
+    environment: DOCKERHUB
+    # 下游不能直接用 vars.DOCKERHUB_USERNAME：environment 级变量只对
+    # 声明了该 environment 的 job 可见，这里算好镜像名再传下去。
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - id: meta
+        run: echo "image=${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dev-linux
+          path: bin
+
+      - name: 还原可执行位
+        run: chmod +x bin/todolistcloud-linux-amd64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 覆盖推送前先记下 dev 标签当前指向的 digest。
+      - name: 记录旧镜像
+        id: previous
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+          prev="$(scripts/docker-hub-prune.sh tag-digest "$repo" "${DOCKER_DEV_TAG}" || true)"
+          echo "previous_digest=${prev}" >> "$GITHUB_OUTPUT"
+          echo "覆盖前的 dev digest: ${prev:-（无）}"
+
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.DOCKER_DEV_TAG }}
+          provenance: false
+          labels: |
+            org.opencontainers.image.title=ToDoListCloud
+            org.opencontainers.image.version=dev
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: 清理无标签镜像
+        # continue-on-error：清理失败不应让整轮发布变红，但下面的脚本会
+        # 以退出码 1 标记，日志里能看到真实原因（如令牌缺少 Delete 权限）。
+        continue-on-error: true
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          PREVIOUS: ${{ steps.previous.outputs.previous_digest }}
+        run: |
+          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+          if [ -z "${PREVIOUS}" ]; then
+            # 只有上一步确实没读到 digest 才是「首次推送」。
+            echo "首次推送该标签，没有需要清理的旧镜像"
+            exit 0
+          fi
+          echo "清理被覆盖的旧镜像 ${PREVIOUS}"
+          scripts/docker-hub-prune.sh delete "$repo" "$PREVIOUS"
+
+  prerelease:
+    name: 更新 dev 预发布
+    needs: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 生成说明
+        env:
+          # 同样不能用 vars.DOCKERHUB_USERNAME，改用上游输出，
+          # 否则会渲染成 "docker pull :dev"。
+          REGISTRY_IMAGE: ${{ needs.docker.outputs.image }}
+        run: |
+          {
+            echo "## dev 构建"
+            echo
+            echo "- 分支：\`dev\`"
+            echo "- 提交：[\`${GITHUB_SHA::8}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
+            echo "- 构建时间：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo
+            echo "## Docker"
+            echo
+            echo '```'
+            echo "docker pull ${REGISTRY_IMAGE}:${DOCKER_DEV_TAG}"
+            echo '```'
+            echo
+            echo "> 这是预发布版本，每次推送 \`dev\` 都会被覆盖，不要用于正式数据。"
+            echo
+            echo "## 最近提交"
+            echo
+            git log -15 --no-merges --pretty='- %s (%h)'
+          } > notes.md
+          cat notes.md
+
+      # 复用同一个标签：已存在就更新它，不制造大量历史预发布。
+      # 因此先删后建，保证 notes 与提交号始终是本次构建的。
+      - name: 更新预发布
+        # 说明文件已在上一 step 生成，这里不需要镜像名。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release delete "${RELEASE_TAG}" --yes --cleanup-tag
+          fi
+          gh release create "${RELEASE_TAG}" \
+            --title "dev 构建" \
+            --notes-file notes.md \
+            --prerelease \
+            --target "${GITHUB_SHA}"
