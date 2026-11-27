@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -15,6 +14,7 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
 	"github.com/dreamstation625/ToDoListCloud/internal/config"
 	"github.com/dreamstation625/ToDoListCloud/internal/db"
+	"github.com/dreamstation625/ToDoListCloud/internal/idgen"
 )
 
 // hashPassword 用 Argon2id 派生密码哈希，格式为
@@ -208,11 +208,5 @@ func runResetPassword(args []string) error {
 	return nil
 }
 
-// newID 生成 16 字节随机标识的 base32 形式，作为资源主键。
-func newID() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return strings.ToLower(base64.RawURLEncoding.EncodeToString(b)), nil
-}
+// newID 生成资源主键，实现统一在 internal/idgen。
+func newID() (string, error) { return idgen.NewOrErr() }

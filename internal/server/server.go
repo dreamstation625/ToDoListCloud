@@ -11,16 +11,20 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/auth"
 	"github.com/dreamstation625/ToDoListCloud/internal/config"
 	"github.com/dreamstation625/ToDoListCloud/internal/db"
+	"github.com/dreamstation625/ToDoListCloud/internal/project"
+	"github.com/dreamstation625/ToDoListCloud/internal/task"
 )
 
 // Server 汇聚 HTTP 层依赖。
 type Server struct {
-	cfg   config.Config
-	pools *db.Pools
-	log   *slog.Logger
-	auth  *auth.Service
-	start time.Time
-	build BuildInfo
+	cfg      config.Config
+	pools    *db.Pools
+	log      *slog.Logger
+	auth     *auth.Service
+	projects *project.Store
+	tasks    *task.Store
+	start    time.Time
+	build    BuildInfo
 }
 
 // BuildInfo 是编译期注入的版本信息。
@@ -33,12 +37,14 @@ type BuildInfo struct {
 // New 构造 Server。
 func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) *Server {
 	return &Server{
-		cfg:   cfg,
-		pools: pools,
-		log:   log,
-		auth:  auth.NewService(pools, cfg.SecureCookie),
-		start: time.Now(),
-		build: build,
+		cfg:      cfg,
+		pools:    pools,
+		log:      log,
+		auth:     auth.NewService(pools, cfg.SecureCookie),
+		projects: project.NewStore(pools),
+		tasks:    task.NewStore(pools),
+		start:    time.Now(),
+		build:    build,
 	}
 }
 
@@ -49,6 +55,7 @@ func (s *Server) Routes() http.Handler {
 	// 公开端点。
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/meta", s.handleMeta)
+	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPI)
 	mux.HandleFunc("POST /api/v1/sessions", s.handleLogin)
 	// 退出允许在会话已失效时调用，CSRF 在处理器内部按需校验。
 	mux.HandleFunc("DELETE /api/v1/sessions/current", s.handleLogout)
@@ -56,6 +63,23 @@ func (s *Server) Routes() http.Handler {
 	// 需要登录的端点。
 	mux.HandleFunc("GET /api/v1/me", s.requireAuth(s.handleMe))
 	mux.HandleFunc("PATCH /api/v1/preferences", s.requireAuth(s.handlePatchPreferences))
+
+	// 项目树。
+	mux.HandleFunc("GET /api/v1/projects", s.requireAuth(s.handleListProjects))
+	mux.HandleFunc("POST /api/v1/projects", s.requireAuth(s.handleCreateProject))
+	mux.HandleFunc("GET /api/v1/projects/{id}", s.requireAuth(s.handleGetProject))
+	mux.HandleFunc("PATCH /api/v1/projects/{id}", s.requireAuth(s.handlePatchProject))
+	mux.HandleFunc("DELETE /api/v1/projects/{id}", s.requireAuth(s.handleDeleteProject))
+
+	// 任务。状态转换使用专用端点。
+	mux.HandleFunc("GET /api/v1/tasks", s.requireAuth(s.handleListTasks))
+	mux.HandleFunc("POST /api/v1/tasks", s.requireAuth(s.handleCreateTask))
+	mux.HandleFunc("GET /api/v1/tasks/{id}", s.requireAuth(s.handleGetTask))
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}", s.requireAuth(s.handlePatchTask))
+	mux.HandleFunc("DELETE /api/v1/tasks/{id}", s.requireAuth(s.handleDeleteTask))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", s.requireAuth(s.handleCompleteTask))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.requireAuth(s.handleCancelTask))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.requireAuth(s.handleReopenTask))
 
 	// 静态资源与单页应用回退。
 	mux.Handle("GET /", s.staticHandler())
@@ -124,10 +148,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // handleMeta 返回实例的基本信息，前端启动时读取。
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":   s.build.Version,
-		"commit":    s.build.Commit,
-		"builtAt":   s.build.BuiltAt,
-		"timeZone":  s.cfg.TimeZone,
+		"version":    s.build.Version,
+		"commit":     s.build.Commit,
+		"builtAt":    s.build.BuiltAt,
+		"timeZone":   s.cfg.TimeZone,
 		"apiVersion": "v1",
 	})
 }

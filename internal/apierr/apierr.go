@@ -13,16 +13,16 @@ type Code string
 
 const (
 	// 参数与通用
-	InvalidArgument   Code = "request.invalid_argument"
-	Unauthorized      Code = "request.unauthorized"
-	Forbidden         Code = "request.forbidden"
-	NotFound          Code = "request.not_found"
-	VersionConflict   Code = "request.version_conflict"
-	PayloadTooLarge   Code = "request.payload_too_large"
-	MethodNotAllowed  Code = "request.method_not_allowed"
-	UnsupportedMedia  Code = "request.unsupported_media_type"
-	RateLimited       Code = "request.rate_limited"
-	CSRFFailed        Code = "request.csrf_failed"
+	InvalidArgument    Code = "request.invalid_argument"
+	Unauthorized       Code = "request.unauthorized"
+	Forbidden          Code = "request.forbidden"
+	NotFound           Code = "request.not_found"
+	VersionConflict    Code = "request.version_conflict"
+	PayloadTooLarge    Code = "request.payload_too_large"
+	MethodNotAllowed   Code = "request.method_not_allowed"
+	UnsupportedMedia   Code = "request.unsupported_media_type"
+	RateLimited        Code = "request.rate_limited"
+	CSRFFailed         Code = "request.csrf_failed"
 	InternalUnexpected Code = "internal.unexpected"
 
 	// 项目
@@ -47,9 +47,9 @@ const (
 	DependencyUnscheduled   Code = "dependency.unscheduled"
 
 	// 重复
-	RecurrenceInvalidRule      Code = "recurrence.invalid_rule"
+	RecurrenceInvalidRule       Code = "recurrence.invalid_rule"
 	RecurrenceUnknownOccurrence Code = "recurrence.unknown_occurrence"
-	RecurrenceSeriesPaused     Code = "recurrence.series_paused"
+	RecurrenceSeriesPaused      Code = "recurrence.series_paused"
 
 	// 附件
 	AttachmentTooLarge        Code = "attachment.too_large"

@@ -7,7 +7,7 @@ import (
 )
 
 // TestFTS5DeleteSupport 验证两件事：
-//  1. 无内容表（content=''）是否支持按 rowid 删除；
+//  1. 无内容表（content=”）是否支持按 rowid 删除；
 //  2. 普通 FTS5 表能否挂在 tasks.rowid 上做删除。
 //
 // 结论决定 task_fts 的建表方式：无内容表省一半存储，但旧版 SQLite

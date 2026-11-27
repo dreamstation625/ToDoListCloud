@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
 	"github.com/dreamstation625/ToDoListCloud/web"
 )
 
@@ -26,7 +27,9 @@ func (s *Server) staticHandler() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			http.NotFound(w, r)
+			// 未知的接口路径返回统一的 JSON 错误，而不是 HTML 404。
+			// 否则前端按 content-type 分支处理，方法不匹配时还会看到一页 HTML。
+			apierr.Write(w, apierr.New(apierr.NotFound, "接口不存在: "+r.URL.Path))
 			return
 		}
 

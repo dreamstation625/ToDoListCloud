@@ -1,0 +1,710 @@
+openapi: 3.1.0
+info:
+  title: ToDoListCloud API
+  version: 1.2.0
+  description: |
+    单用户个人待办与排期服务的 HTTP 接口。
+
+    共同约定：
+    - 所有路由以 `/api/v1` 为前缀。
+    - 时间戳一律 RFC 3339 的 UTC 形式，例如 `2026-11-27T08:15:26Z`。
+    - 可编辑实体都带整型 `version`。`PATCH` 与 `DELETE` 必须回传读取到的版本，
+      不符返回 409，响应体给出当前版本供客户端比对。不使用 ETag 与 If-Match。
+    - 错误体统一为 `{code, message, fields?}`，`code` 形如 `领域.场景`。
+    - 列表接口使用 `(排序键, id)` 复合游标，不提供偏移量分页。
+servers:
+  - url: /
+    description: 同源部署。反向代理需转发 `/api` 与附件路径。
+
+tags:
+  - name: auth
+    description: 会话与偏好
+  - name: projects
+    description: 项目树
+  - name: tasks
+    description: 任务与状态转换
+
+paths:
+  /api/v1/meta:
+    get:
+      tags: [auth]
+      summary: 实例基本信息
+      description: 前端启动时读取，用于显示版本并决定 API 行为。无需认证。
+      security: []
+      responses:
+        '200':
+          description: 实例信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: {type: string, example: v1.0.0}
+                  commit: {type: string}
+                  builtAt: {type: string}
+                  timeZone: {type: string, example: Asia/Shanghai}
+                  apiVersion: {type: string, example: v1}
+
+  /healthz:
+    get:
+      summary: 健康检查
+      description: 供部署探针使用。数据库不可用时返回 503。
+      security: []
+      responses:
+        '200':
+          description: 正常
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: ok}
+                  database: {type: string, example: ok}
+                  version: {type: string}
+                  uptime: {type: string, example: 1h2m3s}
+        '503':
+          description: 数据库不可用
+
+  /api/v1/sessions:
+    post:
+      tags: [auth]
+      summary: 登录
+      description: |
+        成功后通过 `Set-Cookie` 下发会话 Cookie 与 CSRF Cookie，响应体同时返回
+        `csrfToken`，供前端在不读 Cookie 的场景下使用。失败限流为 15 分钟内 5 次。
+        用户名不存在与密码错误返回同一错误，不做账号枚举。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string, format: password}
+      responses:
+        '201':
+          description: 登录成功
+          headers:
+            Set-Cookie:
+              description: 会话 Cookie 与 CSRF Cookie
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username: {type: string}
+                  expiresAt: {type: string, format: date-time}
+                  csrfToken: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/sessions/current:
+    delete:
+      tags: [auth]
+      summary: 退出登录
+      description: 会话已失效时直接清 Cookie 并返回 204，不报错。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      responses:
+        '204':
+          description: 已退出
+        '403':
+          $ref: '#/components/responses/CSRFFailed'
+
+  /api/v1/me:
+    get:
+      tags: [auth]
+      summary: 当前身份与偏好
+      responses:
+        '200':
+          description: 身份信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username: {type: string}
+                  preferences:
+                    $ref: '#/components/schemas/Preferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/preferences:
+    patch:
+      tags: [auth]
+      summary: 修改偏好
+      description: 字段缺省表示保留当前值。仅支持全量 `version` 校验。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                timeZone: {type: string, example: Asia/Shanghai}
+                theme: {type: string, enum: [light, dark, system]}
+                ganttWarn: {type: boolean}
+                overdueLimit: {type: integer, minimum: 0, maximum: 200}
+                version: {type: integer}
+      responses:
+        '200':
+          description: 修改后的偏好
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Preferences'
+                  - type: object
+                    properties:
+                      version: {type: integer}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+
+  /api/v1/projects:
+    get:
+      tags: [projects]
+      summary: 读取项目树
+      description: |
+        返回完整树形结构，根节点在 `items` 中，子节点在 `children` 中。
+        收件箱是系统内置项目，始终存在且不可重命名、不可删除。
+      responses:
+        '200':
+          description: 项目树
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/ProjectNode'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [projects]
+      summary: 新建项目
+      description: 同级下不允许重名。省略 `parentId` 表示建在根级。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, maxLength: 100}
+                parentId: {type: [string, 'null']}
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [projects]
+      summary: 读取项目
+      responses:
+        '200':
+          description: 项目
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [projects]
+      summary: 重命名或移动项目
+      description: |
+        移动时服务端校验不成环，把项目挂到自己的子孙下返回 `project.cycle`。
+        收件箱不可重命名或移动。`moveToRoot: true` 与「不传 parentId」的区别是：
+        前者明确移到根级，后者表示不修改父级。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                name: {type: string, maxLength: 100}
+                parentId: {type: [string, 'null']}
+                moveToRoot: {type: boolean, default: false}
+                version: {type: integer}
+      responses:
+        '200':
+          description: 修改后的项目
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [projects]
+      summary: 删除项目
+      description: |
+        项目必须为空才能删除，否则返回 `project.not_empty` 并在 `fields` 中给出
+        剩余任务与子项目数量。删除为软删除，进入回收站。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/RequiredVersion'
+      responses:
+        '204':
+          description: 已删除
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/tasks:
+    get:
+      tags: [tasks]
+      summary: 查询任务
+      description: |
+        返回列表与总数。排序字段限定为 `createdAt`、`updatedAt`、`plannedStart`、
+        `plannedEnd`、`priority`、`title` 六项，其它值返回 400。
+        缺省排序为「未完成优先、计划完成升序、创建倒序」；
+        显式传 `sort=plannedEnd` 时按纯时间排序，不再按状态分组。
+
+        翻页把响应中的 `nextCursor` 原样回传即可，游标已做 URL 安全编码。
+        不要自行拼接或改写游标。
+      parameters:
+        - name: projectId
+          in: query
+          schema: {type: string}
+        - name: includeSubprojects
+          in: query
+          description: 为 true 时结果包含所有下级项目的任务
+          schema: {type: boolean, default: false}
+        - name: status
+          in: query
+          description: 逗号分隔的状态列表
+          schema: {type: string, example: 'not_started,in_progress'}
+        - name: labels
+          in: query
+          description: 逗号分隔的标签 ID，命中任一即返回
+          schema: {type: string}
+        - name: priority
+          in: query
+          schema: {type: integer, minimum: -2, maximum: 2}
+        - name: search
+          in: query
+          description: 标题与正文的子串检索，按字符二元组建索引，支持中文
+          schema: {type: string}
+        - name: from
+          in: query
+          description: 计划完成日期下界，包含
+          schema: {type: string, format: date}
+        - name: to
+          in: query
+          description: 计划完成日期上界，排除
+          schema: {type: string, format: date}
+        - name: overdue
+          in: query
+          description: 为 true 时只返回已逾期且未完成的任务
+          schema: {type: boolean, default: false}
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [createdAt, updatedAt, plannedStart, plannedEnd, priority, title]
+        - name: order
+          in: query
+          schema: {type: string, enum: [asc, desc], default: asc}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        - name: cursor
+          in: query
+          description: 上一页返回的 nextCursor
+          schema: {type: string}
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/Task'}
+                  total: {type: integer}
+                  nextCursor:
+                    type: string
+                    description: 为空表示没有下一页
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+    post:
+      tags: [tasks]
+      summary: 新建任务
+      description: |
+        只填标题即可保存，此时 `projectId` 省略，任务归入收件箱。
+        进度字段 `status` 允许直接传 `completed`，服务端会同时写入完成时刻与
+        当时的截止快照。日期与分钟两种精度可以在同一条任务里混用。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: {type: string, maxLength: 500}
+                body: {type: string, description: Markdown 源码}
+                projectId: {type: string, description: 省略时归入收件箱}
+                parentId: {type: [string, 'null'], description: 只能指定一级父任务}
+                status:
+                  type: string
+                  enum: [not_started, in_progress, completed, canceled]
+                  default: not_started
+                priority: {type: integer, minimum: -2, maximum: 2, default: 0}
+                plannedStart: {$ref: '#/components/schemas/PlanValue'}
+                plannedEnd: {$ref: '#/components/schemas/PlanValue'}
+                estimateMinutes: {type: [integer, 'null'], minimum: 0}
+                labelIds:
+                  type: array
+                  items: {type: string}
+            example:
+              title: 整理发布说明
+              plannedStart:
+                kind: date
+                date: '2026-11-27'
+                timeZone: Asia/Shanghai
+              plannedEnd:
+                kind: date_time
+                at: '2026-11-27T09:30:00Z'
+                timeZone: Asia/Shanghai
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [tasks]
+      summary: 读取任务
+      description: 同时返回标签与子任务完成数，逾期状态由服务端按当前时间算出。
+      responses:
+        '200':
+          description: 任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [tasks]
+      summary: 修改任务
+      description: |
+        部分更新。字段缺省表示保留当前值。
+
+        状态不在此端点修改，必须用 `/complete`、`/cancel`、`/reopen`。
+        原因是完成动作要在提交那一刻写截止快照并推算下一次重复；
+        若允许和排期一起提交，就得隐含约定「先改排期后完成」的顺序。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                title: {type: string, maxLength: 500}
+                body: {type: string}
+                priority: {type: integer, minimum: -2, maximum: 2}
+                projectId: {type: string}
+                parentId: {type: [string, 'null']}
+                plannedStart: {$ref: '#/components/schemas/PlanValue'}
+                plannedEnd: {$ref: '#/components/schemas/PlanValue'}
+                estimateMinutes: {type: [integer, 'null']}
+                labelIds:
+                  type: array
+                  items: {type: string}
+                version: {type: integer}
+      responses:
+        '200':
+          description: 修改后的任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+    delete:
+      tags: [tasks]
+      summary: 删除任务
+      description: 软删除，进入回收站。一级子任务在同一事务内一并标记，
+        并记录删除来源，回收站据此显示「随父任务删除」。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/RequiredVersion'
+      responses:
+        '204':
+          description: 已删除
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+
+  /api/v1/tasks/{id}/complete:
+    post:
+      tags: [tasks]
+      summary: 标记完成
+      description: |
+        记录完成时刻与当时的计划完成时间作为截止快照，供统计判断是否按时。
+        之后改期不会改写快照。重复提交是幂等的，不会刷新完成时刻，
+        也不会重复派生下一次重复任务。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 完成后的任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/tasks/{id}/cancel:
+    post:
+      tags: [tasks]
+      summary: 标记取消
+      description: 记录取消时刻。已完成的任务需先重新打开，否则返回 400。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 取消后的任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/tasks/{id}/reopen:
+    post:
+      tags: [tasks]
+      summary: 重新打开
+      description: 清除完成或取消标记，状态回到待开始。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 重新打开后的任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-tdc_session
+      description: 会话 Cookie。生产环境带 Secure；开发环境名为 tdc_session。
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: 双提交令牌，值需与 tdc_csrf Cookie 一致。所有状态修改请求都必填。
+
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+    RequiredVersion:
+      name: version
+      in: query
+      required: true
+      description: 客户端读取到的版本号，与服务端不符返回 409
+      schema: {type: integer}
+
+  schemas:
+    Preferences:
+      type: object
+      properties:
+        timeZone: {type: string, example: Asia/Shanghai}
+        theme: {type: string, enum: [light, dark, system]}
+        ganttWarn: {type: boolean}
+        overdueLimit: {type: integer}
+
+    PlanValue:
+      type: [object, 'null']
+      description: |
+        计划时间点。`kind` 为 `date` 时使用 `date`，为 `date_time` 时使用 `at`。
+        空值表示未设置。
+      required: [kind, timeZone]
+      properties:
+        kind: {type: string, enum: [date, date_time]}
+        date:
+          type: string
+          format: date
+          description: kind 为 date 时必填
+        at:
+          type: string
+          format: date-time
+          description: kind 为 date_time 时必填，UTC 时间戳
+        timeZone: {type: string, example: Asia/Shanghai}
+
+    Project:
+      type: object
+      properties:
+        id: {type: string}
+        parentId: {type: [string, 'null']}
+        name: {type: string}
+        isInbox: {type: boolean, description: 收件箱是系统项目，不可改名与删除}
+        sortOrder: {type: integer, description: 同级内的次序}
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+
+    ProjectNode:
+      allOf:
+        - $ref: '#/components/schemas/Project'
+        - type: object
+          properties:
+            children:
+              type: array
+              items: {$ref: '#/components/schemas/ProjectNode'}
+
+    Label:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        color: {type: string, example: '#f00'}
+        version: {type: integer}
+
+    Task:
+      type: object
+      properties:
+        id: {type: string}
+        projectId: {type: string}
+        parentId: {type: [string, 'null']}
+        title: {type: string}
+        body: {type: string, description: Markdown 源码}
+        status:
+          type: string
+          enum: [not_started, in_progress, completed, canceled]
+        priority: {type: integer, minimum: -2, maximum: 2}
+        plannedStart: {$ref: '#/components/schemas/PlanValue'}
+        plannedEnd: {$ref: '#/components/schemas/PlanValue'}
+        completedAt: {type: [string, 'null'], format: date-time}
+        completedDueAt:
+          type: [string, 'null']
+          format: date-time
+          description: 完成那一刻的计划截止点快照，用于判断当时是否按时
+        canceledAt: {type: [string, 'null'], format: date-time}
+        estimateMinutes: {type: [integer, 'null']}
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        overdue:
+          type: boolean
+          description: 由服务端按当前时间与截止点算出，未完成且有截止且已过点时为 true
+        labels:
+          type: array
+          items: {$ref: '#/components/schemas/Label'}
+        childCount: {type: integer}
+        doneChildCount: {type: integer}
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 机器可读标识，形如 `领域.场景`
+          examples:
+            - task.invalid_range
+            - project.cycle
+        message: {type: string, description: 可直接展示的说明}
+        fields:
+          type: object
+          additionalProperties: {type: string}
+          description: 字段级错误明细，键为字段名
+
+  responses:
+    InvalidArgument:
+      description: 参数不合法
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: 未登录或会话已失效
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example:
+            code: request.unauthorized
+            message: 请先登录
+    CSRFFailed:
+      description: 缺少或错误的 CSRF 令牌
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: 资源不存在或已在回收站
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    VersionConflict:
+      description: 版本号不符，说明记录已被其它设备修改
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example:
+            code: request.version_conflict
+            message: 任务已被修改，请刷新后重试
+    Conflict:
+      description: 业务规则冲突
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    RateLimited:
+      description: 请求过于频繁
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+
+security:
+  - sessionCookie: []
+  - csrfToken: []

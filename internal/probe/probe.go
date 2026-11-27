@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dreamstation625/ToDoListCloud/internal/search"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -34,51 +36,15 @@ func Run(dir string, concurrentWriters int) ([]Result, error) {
 	}, nil
 }
 
-// bigrams 把文本切成索引 token：ASCII 字母数字按词保留，中文按相邻两字切分。
-// 中文单字成词时保留单字本身，避免孤立字符丢失。
-func bigrams(s string) []string {
-	var out []string
-	var ascii, cjk []rune
-
-	flushASCII := func() {
-		if len(ascii) > 0 {
-			out = append(out, string(ascii))
-			ascii = ascii[:0]
-		}
-	}
-	flushCJK := func() {
-		if len(cjk) == 1 {
-			out = append(out, string(cjk))
-		}
-		for i := 0; i+1 < len(cjk); i++ {
-			out = append(out, string(cjk[i:i+2]))
-		}
-		cjk = cjk[:0]
-	}
-
-	for _, r := range []rune(strings.ToLower(s)) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			flushCJK()
-			ascii = append(ascii, r)
-		case r > 127:
-			flushASCII()
-			cjk = append(cjk, r)
-		default:
-			flushASCII()
-			flushCJK()
-		}
-	}
-	flushASCII()
-	flushCJK()
-	return out
-}
+// bigrams 保留为包内别名，实际实现统一在 internal/search，
+// 避免这里和业务代码各维护一套切分规则。
+func bigrams(s string) []string { return search.Tokens(s) }
 
 // indexed 生成写入索引的文本：token 用空格分隔。
-func indexed(s string) string { return strings.Join(bigrams(s), " ") }
+func indexed(s string) string { return search.Index(s) }
 
 // matchQuery 生成 FTS5 短语查询，保证 token 相邻，等价于有序子串匹配。
-func matchQuery(s string) string { return `"` + indexed(s) + `"` }
+func matchQuery(s string) string { return search.MatchQuery(s) }
 
 // probeFTS5 检查编译期是否带 FTS5，并验证中文二元组索引的检索效果。
 func probeFTS5(path string) Result {
