@@ -28,7 +28,9 @@ env:
 
 jobs:
   prune:
-    name: 每 workflow 保留最近 ${{ env.KEEP }} 条
+    # 这里不能写 ${{ env.KEEP }}：jobs.<job_id>.name 不支持 env 上下文，
+    # 写了会导致整个 workflow 解析失败（表现为运行记录里 jobs 为空）。
+    name: 清理运行记录
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
