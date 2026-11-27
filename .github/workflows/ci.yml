@@ -48,7 +48,7 @@ jobs:
       - name: 上传前端产物
         uses: actions/upload-artifact@v4
         with:
-          name: web-dist
+          name: ci-web-dist
           path: web/dist
           # 前端产物是中间品，只给后续 job 用，一天后即可清理。
           retention-days: 1
@@ -68,7 +68,7 @@ jobs:
       - name: 下载前端产物
         uses: actions/download-artifact@v4
         with:
-          name: web-dist
+          name: ci-web-dist
           path: web/dist
 
       # 顺序有讲究：gofmt 与 build 不依赖前端产物，
