@@ -5,7 +5,10 @@ name: Release
 on:
   push:
     tags:
-      - "v[0-9]+.[0-9]+.[0-9]+*"
+      # 注意：这里用的是 glob 语法，不是正则。`+` 是字面字符而非量词，
+      # 写成 v[0-9]+.[0-9]+.[0-9]+* 会导致 v1.2.3 完全不匹配、
+      # 正式发布永远不触发。glob 里用 `*`。
+      - "v[0-9]*.[0-9]*.[0-9]*"
 
 permissions:
   contents: write
@@ -26,6 +29,17 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
+
+      # glob 的匹配偏宽松（v1.2.3.4 也会命中），这里再按严格版本号校验一次。
+      # 版本号会写进产物名、镜像标签和发行说明，格式错了返工代价高。
+      - name: 校验标签格式
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "标签 ${tag} 不是严格的 vX.Y.Z 形式，终止发布" >&2
+            exit 1
+          fi
+          echo "发布版本 ${tag}"
 
       - uses: actions/setup-node@v4
         with:
