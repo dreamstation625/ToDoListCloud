@@ -5,7 +5,7 @@
  * 布局用三栏是因为「移动任务到别的项目」是核心操作，
  * 把项目树和列表放在同一屏里就不必来回跳页面。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import AppShell from '@/components/AppShell.vue'
 import ProjectTree from '@/components/ProjectTree.vue'
 import QuickAdd from '@/components/QuickAdd.vue'
@@ -24,8 +24,20 @@ const views = useViewsStore()
 const selected = ref<Task | null>(null)
 const activeViewID = ref('')
 const savingView = ref(false)
+const savingViewBusy = ref(false)
 const saveViewName = ref('')
 const saveViewErr = ref('')
+const saveViewInput = ref<HTMLInputElement | null>(null)
+
+/*
+  autofocus 属性只在页面初次挂载时生效，这个输入框是 v-if 后来插进 DOM 的，
+  写 autofocus 白写。打开表单后手动聚焦，用户才能直接开始打字。
+*/
+watch(savingView, async (open) => {
+  if (!open) return
+  await nextTick()
+  saveViewInput.value?.focus()
+})
 
 const headingTitle = computed(() => {
   if (wb.filter.projectId) {
@@ -98,18 +110,19 @@ function onDeleted(id: string) {
  */
 async function saveCurrentView() {
   const name = saveViewName.value.trim()
-  if (!name || savingView.value) return
-  savingView.value = true
+  if (!name || savingViewBusy.value) return
+  savingViewBusy.value = true
   saveViewErr.value = ''
   try {
     const filter: ViewFilter = JSON.parse(JSON.stringify(wb.filter)) as ViewFilter
     const v = await views.create(name, filter)
     activeViewID.value = v.id
     saveViewName.value = ''
+    savingView.value = false
   } catch (e) {
     saveViewErr.value = e instanceof Error ? e.message : '保存视图失败'
   } finally {
-    savingView.value = false
+    savingViewBusy.value = false
   }
 }
 
@@ -128,14 +141,26 @@ const closedTasks = computed(() => wb.tasks.filter((t) => !statusOrder.includes(
 
         <form v-if="savingView" class="save-view" @submit.prevent="saveCurrentView">
           <input
+            ref="saveViewInput"
             v-model="saveViewName"
             class="input tiny"
             type="text"
             maxlength="60"
-            placeholder="视图名称，回车保存"
-            autofocus
+            placeholder="视图名称"
+            aria-label="视图名称"
             @keydown.esc="savingView = false"
           />
+          <!--
+            必须有可见的提交按钮。只有「回车保存」时，用鼠标操作的
+            用户（尤其触屏）根本提交不了；而且 placeholder 里那句
+            提示不会一直显示，输入内容后就消失了。
+          -->
+          <div class="save-actions">
+            <button class="btn sm" type="submit" :disabled="savingViewBusy || !saveViewName.trim()">
+              {{ savingViewBusy ? '保存中…' : '保存' }}
+            </button>
+            <button class="btn btn-ghost sm" type="button" @click="savingView = false">取消</button>
+          </div>
           <p v-if="saveViewErr" class="err">{{ saveViewErr }}</p>
         </form>
       </aside>
@@ -276,7 +301,20 @@ h1 {
 }
 
 .save-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 0 10px;
+}
+
+.save-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.sm {
+  padding: 5px 12px;
+  font-size: 12.5px;
 }
 
 .tiny {

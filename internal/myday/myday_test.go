@@ -121,10 +121,10 @@ func TestTodayUsesInstanceTimeZone(t *testing.T) {
 
 	// 只在这一天有计划的断言：若实现用 UTC 日期，查询 2026-12-02 会查不到。
 	if _, err := e.tasks.Create(task.CreateInput{
-		Title:    "凌晨的任务",
+		Title:     "凌晨的任务",
 		ProjectID: e.inboxID,
-		Start:    dateValue("2026-12-02", e.loc),
-		End:      dateValue("2026-12-02", e.loc),
+		Start:     dateValue("2026-12-02", e.loc),
+		End:       dateValue("2026-12-02", e.loc),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -314,9 +314,9 @@ func TestOverdueLimitTruncatesButCountsAll(t *testing.T) {
 	// 造 5 条已过期的任务。截止时间统一用「昨天」，保证无论何时跑都逾期。
 	yesterday := time.Now().In(e.loc).AddDate(0, 0, -1)
 	past := &plan.Value{
-		Kind:     plan.KindDateTime,
-		At:       yesterday.Format(time.RFC3339),
-		TZ: e.loc.String(),
+		Kind: plan.KindDateTime,
+		At:   yesterday.Format(time.RFC3339),
+		TZ:   e.loc.String(),
 	}
 	for i := 0; i < 5; i++ {
 		if _, err := e.tasks.Create(task.CreateInput{
@@ -366,9 +366,9 @@ func TestSourcesMergeWithoutDuplicates(t *testing.T) {
 		ProjectID: e.inboxID,
 		Start:     dateValue(now.Format("2006-01-02"), e.loc),
 		End: &plan.Value{
-			Kind:     plan.KindDateTime,
-			At:       justPast.UTC().Format(time.RFC3339),
-			TZ: e.loc.String(),
+			Kind: plan.KindDateTime,
+			At:   justPast.UTC().Format(time.RFC3339),
+			TZ:   e.loc.String(),
 		},
 	}
 	if _, err := e.tasks.Create(mkTask); err != nil {
