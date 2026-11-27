@@ -8,7 +8,8 @@ const router = useRouter()
 
 const nav = [
   { name: 'my-day', label: '我的一天', to: '/' },
-  { name: 'inbox', label: '收件箱', to: '/inbox' },
+  { name: 'tasks', label: '全部任务', to: '/tasks' },
+  { name: 'trash', label: '回收站', to: '/trash' },
   { name: 'settings', label: '设置', to: '/settings' },
 ]
 

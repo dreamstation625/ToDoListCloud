@@ -85,3 +85,26 @@ export const api = {
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   del: <T>(path: string, body?: unknown) => request<T>('DELETE', path, body),
 }
+
+/**
+ * 把对象拼成查询串，跳过空值。
+ *
+ * 空串、undefined、null 都不写进 URL：后端把 `?search=` 当成
+ * 「检索空关键字」，与「不筛选」并不等价，会查不出任何结果。
+ * false 保留，因为 `?overdue=false` 与省略的语义在服务端一致，
+ * 但显式写出来更便于在日志里核对前端到底发了什么。
+ */
+export function buildQuery(params: Record<string, unknown>): string {
+  const sp = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '') continue
+    if (Array.isArray(v)) {
+      if (v.length === 0) continue
+      sp.set(k, v.join(','))
+      continue
+    }
+    sp.set(k, String(v))
+  }
+  const q = sp.toString()
+  return q ? `?${q}` : ''
+}

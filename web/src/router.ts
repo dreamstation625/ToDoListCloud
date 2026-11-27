@@ -16,9 +16,20 @@ export const router = createRouter({
       component: () => import('@/views/MyDayView.vue'),
     },
     {
+      path: '/tasks',
+      name: 'tasks',
+      component: () => import('@/views/WorkbenchView.vue'),
+    },
+    {
       path: '/inbox',
-      name: 'inbox',
-      component: () => import('@/views/InboxView.vue'),
+      // 收件箱就是「全部任务」按收件箱项目过滤，复用同一个视图，
+      // 避免两份几乎相同的任务列表逻辑各自演化。
+      redirect: '/tasks',
+    },
+    {
+      path: '/trash',
+      name: 'trash',
+      component: () => import('@/views/TrashView.vue'),
     },
     {
       path: '/settings',
