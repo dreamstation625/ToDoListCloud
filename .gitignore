@@ -1,5 +1,6 @@
 # Go and Vue build output
 /bin/
+/build/
 /dist/
 /todolistcloud
 /todolistcloud.exe

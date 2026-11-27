@@ -34,6 +34,9 @@ type Config struct {
 	SnapshotKeep int
 	// 我的一天逾期列表默认条数。
 	OverdueLimit int
+	// LibreOffice 可执行文件路径。留空时自动探测常见安装位置；
+	// 探测不到就不启用 Office 预览（附件仍可上传下载）。
+	LibreOfficePath string
 	// 日志配置。
 	LogDir      string
 	LogMaxBytes int64
@@ -53,6 +56,7 @@ func Load() (Config, error) {
 		TrashRetentionDays: int(envInt64("TODOLIST_TRASH_DAYS", 30)),
 		SnapshotKeep:       int(envInt64("TODOLIST_SNAPSHOT_KEEP", 5)),
 		OverdueLimit:       int(envInt64("TODOLIST_OVERDUE_LIMIT", 10)),
+		LibreOfficePath:    env("TODOLIST_LIBREOFFICE", ""),
 		LogMaxBytes:        envInt64("TODOLIST_LOG_MAX_MB", 20) * 1024 * 1024,
 		LogBackups:         int(envInt64("TODOLIST_LOG_BACKUPS", 5)),
 	}

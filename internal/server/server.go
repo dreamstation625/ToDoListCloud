@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
+	"github.com/dreamstation625/ToDoListCloud/internal/attachment"
 	"github.com/dreamstation625/ToDoListCloud/internal/auth"
 	"github.com/dreamstation625/ToDoListCloud/internal/config"
+	"github.com/dreamstation625/ToDoListCloud/internal/convert"
 	"github.com/dreamstation625/ToDoListCloud/internal/db"
 	"github.com/dreamstation625/ToDoListCloud/internal/myday"
 	"github.com/dreamstation625/ToDoListCloud/internal/project"
@@ -19,16 +22,18 @@ import (
 
 // Server 汇聚 HTTP 层依赖。
 type Server struct {
-	cfg      config.Config
-	pools    *db.Pools
-	log      *slog.Logger
-	auth     *auth.Service
-	projects *project.Store
-	tasks    *task.Store
-	views    *view.Store
-	myday    *myday.Store
-	start    time.Time
-	build    BuildInfo
+	cfg         config.Config
+	pools       *db.Pools
+	log         *slog.Logger
+	auth        *auth.Service
+	projects    *project.Store
+	tasks       *task.Store
+	views       *view.Store
+	myday       *myday.Store
+	attachments *attachment.Store
+	converter   convert.Converter
+	start       time.Time
+	build       BuildInfo
 }
 
 // BuildInfo 是编译期注入的版本信息。
@@ -48,18 +53,60 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		loc = time.UTC
 	}
 
+	tasks := task.NewStore(pools)
+	attachments := attachment.NewStore(pools, attachment.Options{
+		AttachmentsDir: cfg.AttachmentsDir(),
+		TempDir:        cfg.TempDir(),
+		MaxBytes:       cfg.MaxUploadBytes,
+	})
+
+	// 彻底删除任务时清理物理文件。用回调而不是让 task 直接依赖
+	// attachment 包，避免两个包互相 import 成环。
+	tasks.SetReclaimHook(func(keys []string) {
+		removed, errs := attachments.Reclaim(keys)
+		if len(errs) > 0 {
+			// 文件残留比误删安全，记日志让后续清理再试，不影响删除结果。
+			log.Warn("附件物理清理未完全成功", "removed", removed, "errors", len(errs), "first", errs[0])
+			return
+		}
+		if removed > 0 {
+			log.Info("已清理附件文件", "count", removed)
+		}
+	})
+
 	return &Server{
-		cfg:      cfg,
-		pools:    pools,
-		log:      log,
-		auth:     auth.NewService(pools, cfg.SecureCookie),
-		projects: project.NewStore(pools),
-		tasks:    task.NewStore(pools),
-		views:    view.NewStore(pools),
-		myday:    myday.NewStore(pools, loc),
-		start:    time.Now(),
-		build:    build,
+		cfg:         cfg,
+		pools:       pools,
+		log:         log,
+		auth:        auth.NewService(pools, cfg.SecureCookie),
+		projects:    project.NewStore(pools),
+		tasks:       tasks,
+		views:       view.NewStore(pools),
+		myday:       myday.NewStore(pools, loc),
+		attachments: attachments,
+		converter:   newConverter(cfg, log),
+		start:       time.Now(),
+		build:       build,
 	}
+}
+
+// newConverter 决定用哪个 Office 转换器。
+//
+// 没装 LibreOffice 时退回 Nop：附件上传下载照常工作，只是 Office
+// 预览状态落到 unsupported。可选组件缺失不能拖死核心功能。
+// 转换器配置目录放在数据目录下，避免写到系统临时目录后被清理策略带走。
+func newConverter(cfg config.Config, log *slog.Logger) convert.Converter {
+	lo := convert.NewLibreOffice(convert.CIOptions{
+		Binary:     cfg.LibreOfficePath,
+		ProfileDir: filepath.Join(cfg.DataDir, "lo-profile"),
+		Timeout:    convert.DefaultTimeout,
+	})
+	if lo.Available() {
+		log.Info("Office 预览转换器就绪", "converter", lo.Name())
+		return lo
+	}
+	log.Info("未检测到 LibreOffice，Office 文件将不支持在线预览（可下载）")
+	return convert.Nop{}
 }
 
 // Routes 返回完整的路由表。
@@ -117,6 +164,14 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/my-day/carry-over", s.requireAuth(s.handleMyDayCarryOver))
 	mux.HandleFunc("DELETE /api/v1/my-day/{id}", s.requireAuth(s.handleMyDayRemove))
 	mux.HandleFunc("DELETE /api/v1/my-day/{id}/dismiss", s.requireAuth(s.handleMyDayUndismiss))
+
+	// 附件。预览与下载分开：下载强制 attachment，预览内联。
+	// 两者都走认证，附件不是公开资源。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/attachments", s.requireAuth(s.handleListTaskAttachments))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/attachments", s.requireAuth(s.handleUploadAttachment))
+	mux.HandleFunc("GET /api/v1/attachments/{id}", s.requireAuth(s.handleDownloadAttachment))
+	mux.HandleFunc("GET /api/v1/attachments/{id}/preview", s.requireAuth(s.handlePreviewAttachment))
+	mux.HandleFunc("DELETE /api/v1/attachments/{id}", s.requireAuth(s.handleDeleteAttachment))
 
 	// 静态资源与单页应用回退。
 	mux.Handle("GET /", s.staticHandler())

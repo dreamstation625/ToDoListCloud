@@ -210,7 +210,16 @@ func TestMigrateFailureKeepsSnapshotAndRefusesToApply(t *testing.T) {
 		t.Fatalf("生成快照: %v", err)
 	}
 
-	bad := Migration{Version: 3, Name: "bad", SQL: `CREATE TABLE t_probe(id INTEGER); CREATE TABLE t_probe(id INTEGER);`}
+	// 取一个必然还没被占用的版本号，而不是写死 3。
+	// 这里原本写的是 3，等 0003 迁移真正落地后，真实的 3 号已经应用成功，
+	// 再插一条同号的假迁移就会被唯一约束拦下，测试以「版本冲突」失败，
+	// 表达的却不是它想测的「迁移失败后回滚」。用最大版本 + 1 才稳定。
+	var nextVer int
+	if err := p.Read().QueryRow(`SELECT IFNULL(MAX(version), 0) + 1 FROM schema_migrations`).Scan(&nextVer); err != nil {
+		t.Fatalf("取下一个迁移版本号: %v", err)
+	}
+
+	bad := Migration{Version: nextVer, Name: "bad", SQL: `CREATE TABLE t_probe(id INTEGER); CREATE TABLE t_probe(id INTEGER);`}
 	if err := applyOne(p.Write(), bad); err == nil {
 		t.Fatal("期望迁移失败")
 	}
@@ -219,7 +228,7 @@ func TestMigrateFailureKeepsSnapshotAndRefusesToApply(t *testing.T) {
 		t.Fatalf("迁移失败后快照必须保留: %v", err)
 	}
 	var count int
-	if err := p.Read().QueryRow(`SELECT count(*) FROM schema_migrations WHERE version = 3`).Scan(&count); err != nil {
+	if err := p.Read().QueryRow(`SELECT count(*) FROM schema_migrations WHERE version = ?`, nextVer).Scan(&count); err != nil {
 		t.Fatalf("查询迁移记录: %v", err)
 	}
 	if count != 0 {

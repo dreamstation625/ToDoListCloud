@@ -240,6 +240,25 @@ func (s *Store) Purge(id string) error {
 
 	ids := append(append([]string{}, children...), id)
 
+	// 先把这批任务的附件转成孤儿，记下它们的 storage_key。
+	//
+	// 必须在删除 tasks 行之前做：attachments.task_id 是 ON DELETE CASCADE，
+	// 一旦父行消失，记录跟着没了，storage_key 就再也找不回来，
+	// 磁盘上的文件会变成永远没人认领的垃圾。
+	//
+	// 注意这里不能只写 task_id 为 NULL。原实现那样写会直接失败：
+	// 0001 建表时该列是 NOT NULL，报
+	//   constraint failed: NOT NULL constraint failed: attachments.task_id
+	// 0003 已放宽该约束，并在这里补上 deleted_at，让 Reclaim 有据可依。
+	orphanKeys := []string{}
+	for _, tid := range ids {
+		keys, err := s.orphanAttachments(tx, tid)
+		if err != nil {
+			return err
+		}
+		orphanKeys = append(orphanKeys, keys...)
+	}
+
 	for _, tid := range ids {
 		// 外键 ON DELETE CASCADE 覆盖 task_labels、my_day_entries、
 		// task_dependencies 与 recurrence_occurrences；FTS 是虚拟表，
@@ -248,17 +267,65 @@ func (s *Store) Purge(id string) error {
 			`DELETE FROM task_fts WHERE rowid = (SELECT rowid FROM tasks WHERE id = ?)`, tid); err != nil {
 			return fmt.Errorf("清理搜索索引: %w", err)
 		}
-		// attachments 的外键是 RESTRICT，先解除引用而不是级联删文件：
-		// 物理文件由备份流程统一回收，这里只断开关联记录。
-		if _, err := tx.Exec(`UPDATE attachments SET task_id = NULL WHERE task_id = ?`, tid); err != nil {
-			return fmt.Errorf("解除附件关联: %w", err)
-		}
 		if _, err := tx.Exec(`DELETE FROM tasks WHERE id = ?`, tid); err != nil {
 			return fmt.Errorf("删除任务: %w", err)
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	// 事务提交之后再动磁盘：事务回滚时文件必须还在。
+	// 清理失败不阻断删除——任务已经删了，留几个文件比让用户
+	// 看到「删除失败但其实删了一半」要好。
+	if s.onReclaim != nil {
+		s.onReclaim(orphanKeys)
+	}
+	return nil
+}
+
+// orphanAttachments 在事务内取走某任务的附件，返回它们的 storage_key。
+//
+// 语义要求是「进回收站不删文件，彻底删除才清理」。因此这里直接删记录
+// 而不是标记：调用点已经是不可撤销的彻底删除，留一条既无任务归属
+// 也无主人的记录没有意义，反而会被清理任务当成待回收项，制造
+// 「明明已经删干净了却还扫得到」的困惑。
+//
+// 返回的 key 交给 Reclaim 在事务提交后删文件。必须在删除 tasks 行之前
+// 取走：attachments.task_id 是 ON DELETE CASCADE，父行一消失记录就没了，
+// storage_key 再也找不回来，磁盘上会留下永远无人认领的文件。
+func (s *Store) orphanAttachments(tx *sql.Tx, taskID string) ([]string, error) {
+	rows, err := tx.Query(`SELECT id, storage_key FROM attachments WHERE task_id = ?`, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("读取任务附件: %w", err)
+	}
+	type row struct{ id, key string }
+	var batch []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.key); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("读取附件行: %w", err)
+		}
+		batch = append(batch, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(batch) == 0 {
+		return nil, nil
+	}
+
+	keys := make([]string, 0, len(batch))
+	for _, r := range batch {
+		if _, err := tx.Exec(`DELETE FROM attachments WHERE id = ?`, r.id); err != nil {
+			return nil, fmt.Errorf("删除附件记录: %w", err)
+		}
+		keys = append(keys, r.key)
+	}
+	return keys, nil
 }
 
 // PurgeAll 清空回收站，返回删除条数。

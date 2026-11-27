@@ -86,6 +86,12 @@ type Label struct {
 // Store 提供任务的持久化操作。
 type Store struct {
 	pools Pools
+
+	// onReclaim 在任务彻底删除并提交事务之后调用，参数是这批任务的附件
+	// storage_key。用回调而不是直接依赖 attachment 包，是为了不让
+	// task 反向依赖 attachment——attachment 里要查 tasks 表，
+	// 两个包互相 import 会成环。未设置时彻底删除照常工作，只是不清理文件。
+	onReclaim func(storageKeys []string)
 }
 
 // Pools 是任务包对连接池的最小依赖。
@@ -96,6 +102,11 @@ type Pools interface {
 
 // NewStore 构造任务存储。
 func NewStore(pools Pools) *Store { return &Store{pools: pools} }
+
+// SetReclaimHook 注册附件物理回收回调。
+//
+// 由 main 在构造完两个 Store 之后接线，代替包级依赖。
+func (s *Store) SetReclaimHook(fn func(storageKeys []string)) { s.onReclaim = fn }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
