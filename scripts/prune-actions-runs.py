@@ -18,6 +18,9 @@ GitHub 没有「保留最近 N 条运行记录」的开关：retention-days 控�
            例如 prune-runs。用文件名而非 name 字段，因为 name 在发生过
            解析失败的记录里会变成文件路径。
   DRY_RUN  设为 1 时只打印计划，不实际删除
+  GITHUB_STEP_SUMMARY
+           存在时把结果追加成 Markdown 摘要，在 Actions 页面直接可见
+           「这次到底删了几条」，不用点进日志翻。
 
 退出码：0 表示全部成功；1 表示有删除请求失败。
 """
@@ -31,6 +34,10 @@ import urllib.error
 import urllib.request
 
 API = "https://api.github.com"
+
+# 单次运行最多删多少条。GitHub 对同一令牌的写操作有限流，而且堆积上百条时
+# 没必要一次删完 —— 下次运行会接着删，脚本是幂等的。
+COUNT_LIMIT = 500
 
 
 def api(method: str, path: str, token: str) -> tuple[int, object]:
@@ -73,6 +80,67 @@ def is_self(workflow: dict, self_id: str) -> bool:
     return name == self_id or name == want_path or path == want_path
 
 
+def list_stale_runs(repo: str, wf_id: int, keep: int, token: str) -> tuple[list[dict], int]:
+    """取某个 workflow 里应当删除的运行记录，返回 (待删列表, 已完成总数)。
+
+    只翻需要的页：前 keep 条是保留区，从第 keep 条开始往后都是待删的，
+    因此最多翻到第 (keep+COUNT_LIMIT) 条就够，不必把整部历史遍历一遍。
+    """
+    stale: list[dict] = []
+    total_completed = 0
+    page = 1
+    per_page = 100
+
+    while True:
+        code, data = api(
+            "GET",
+            f"/repos/{repo}/actions/workflows/{wf_id}/runs"
+            f"?per_page={per_page}&status=completed&page={page}",
+            token,
+        )
+        if code != 200 or not isinstance(data, dict):
+            # 读失败时只能把已经拿到的返回，调用方据此判断是否需要重试。
+            break
+
+        items = data.get("workflow_runs", [])
+        total_completed = data.get("total_count", total_completed)
+        if not items:
+            break
+
+        # 接口按创建时间倒序返回，前 keep 条保留。
+        page_stale = [
+            r
+            for r in items[keep:]
+            # 双保险：即便 status 筛选参数失效，也不碰没跑完的。
+            if r.get("status") == "completed"
+        ]
+        # 按剩余额度切片，保证返回总数严格不超过 COUNT_LIMIT，
+        # 不要先整页塞进来再判断，否则会超出上限最多一整页。
+        stale.extend(page_stale[: max(0, COUNT_LIMIT - len(stale))])
+        keep = 0  # 后续页全部属于待删区
+
+        if len(stale) >= COUNT_LIMIT:
+            break
+        if len(items) < per_page or total_completed <= page * per_page:
+            break
+        page += 1
+
+    return stale, total_completed
+
+
+def write_summary(lines: list[str]) -> None:
+    """把结果写进 step summary。本地运行时该变量不存在，直接跳过。"""
+    path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        # 摘要写失败不该让清理任务失败，清理本身才是本职。
+        print(f"警告: 写入 step summary 失败: {exc}", file=sys.stderr)
+
+
 def main() -> int:
     token = os.environ.get("GH_TOKEN", "").strip()
     repo = os.environ.get("REPO", "").strip()
@@ -112,36 +180,22 @@ def main() -> int:
 
     total_deleted = 0
     failures = 0
+    # 每个 workflow 一行的清理结果，最后汇总成摘要表。
+    summary_rows: list[tuple[str, int, int]] = []
 
     for wf in targets:
         wf_id = wf["id"]
         name = wf.get("name") or str(wf_id)
 
-        code, runs = api(
-            "GET",
-            f"/repos/{repo}/actions/workflows/{wf_id}/runs"
-            f"?per_page=100&status=completed",
-            token,
-        )
-        if code != 200 or not isinstance(runs, dict):
-            print(f"{name}: 读取运行记录失败 (HTTP {code})，跳过")
-            failures += 1
-            continue
-
-        # 接口按创建时间倒序返回，前 keep 条保留。
-        items = runs.get("workflow_runs", [])
-        stale = [
-            r for r in items[keep:]
-            # 双保险：即便 status 筛选参数失效，也不碰没跑完的。
-            if r.get("status") == "completed"
-        ]
+        stale, total_completed = list_stale_runs(repo, wf_id, keep, token)
 
         if not stale:
-            print(f"{name}: 无需清理（共 {len(items)} 条）")
+            print(f"{name}: 无需清理（已完成 {total_completed} 条）")
+            summary_rows.append((name, total_completed, 0))
             continue
 
         deleted = 0
-        for run in stale:
+        for run in stale[:COUNT_LIMIT]:
             run_id = run["id"]
             if dry_run:
                 print(f"{name}: [dry-run] 将删除 run {run_id}")
@@ -158,14 +212,33 @@ def main() -> int:
 
         print(f"{name}: 保留 {keep} 条，删除 {deleted} 条")
         total_deleted += deleted
+        left = len(stale) - deleted
+        if left > 0 and not dry_run:
+            print(f"{name}: 仍有 {left} 条待删，下次运行会继续清理")
+        summary_rows.append((name, total_completed - deleted, deleted))
 
     print("-" * 40)
     suffix = "（dry-run，未实际删除）" if dry_run else ""
     print(f"共处理 {len(targets)} 个 workflow，删除 {total_deleted} 条记录{suffix}")
     if failures:
         print(f"有 {failures} 个操作失败", file=sys.stderr)
-        return 1
-    return 0
+
+    summary = [
+        "### 运行记录清理",
+        "",
+        f"- 每个 workflow 保留：{keep} 条",
+        f"- 本次删除：{total_deleted} 条" + ("（dry-run）" if dry_run else ""),
+        f"- 触发方式：{os.environ.get('GITHUB_EVENT_NAME', 'local')}",
+        "",
+        "| Workflow | 删除 | 清理后剩余 |",
+        "| --- | ---: | ---: |",
+    ]
+    summary.extend(f"| {name} | {deleted} | {remaining} |" for name, remaining, deleted in summary_rows)
+    if failures:
+        summary.extend(["", f"> {failures} 个删除请求失败，详见日志"])
+    write_summary(summary)
+
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

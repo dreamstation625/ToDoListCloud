@@ -96,3 +96,35 @@ jobs:
         run: |
           CGO_ENABLED=0 go build -trimpath -o /tmp/todolistcloud ./cmd/todolistcloud
           /tmp/todolistcloud version
+
+  # 顺手清理历史运行记录。
+  #
+  # 为什么不放在独立的定时 workflow 里：GitHub 的 schedule 实测不可靠 ——
+  # 新建仓库、60 天无提交的仓库会被静默暂停；高峰期的 cron 直接被丢弃而非
+  # 延后。本项目配了每天定时，连续两天一次都没触发，记录堆到 31 条。
+  #
+  # 挂在 CI 末尾的好处是「只要有提交就一定会清理」，而且复用本次运行，
+  # 不额外产生运行记录。只在 push 上跑：PR 来自 fork 时拿不到写权限。
+  prune:
+    name: 清理运行记录
+    needs: backend
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 删除超额运行记录
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # 这里刻意**不排除** CI 自己：CI 就是记录数的主要来源，
+          # 排除掉等于没清理。安全性由两点保证：
+          #   1. 脚本只删 status=completed 的记录，本次正在跑的这条不受影响；
+          #   2. KEEP 恒 >= 1，永远会留下最近若干条，workflow 不会消失。
+          # 附带好处：Prune Runs 那个 workflow 自己的记录也在这里被回收。
+          SELF_ID: ""
+        run: python3 scripts/prune-actions-runs.py
