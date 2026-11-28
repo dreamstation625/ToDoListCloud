@@ -18,6 +18,8 @@ const router = useRouter()
 const nav = [
   { name: 'my-day', label: '我的一天', to: '/', icon: 'sun' },
   { name: 'tasks', label: '全部任务', to: '/tasks', icon: 'list' },
+  { name: 'gantt', label: '甘特图', to: '/gantt', icon: 'gantt' },
+  { name: 'calendar', label: '日历', to: '/calendar', icon: 'calendar' },
   { name: 'trash', label: '回收站', to: '/trash', icon: 'trash' },
 ] as const
 
@@ -76,6 +78,17 @@ async function signOut() {
             <template v-else-if="item.icon === 'list'">
               <path d="M5.6 4.4h8.2M5.6 8h8.2M5.6 11.6h8.2" />
               <path d="M2.4 4.4h.01M2.4 8h.01M2.4 11.6h.01" />
+            </template>
+            <!-- 甘特：三行错开的横条，正是甘特图的形状 -->
+            <template v-else-if="item.icon === 'gantt'">
+              <path d="M2.6 4.4h3.4M2.6 8h7M2.6 11.6h5.2" />
+              <path d="M8.2 4.4h5.2M11.6 8h1.8M9.2 11.6h4.2" opacity="0.42" />
+            </template>
+            <!-- 日历：一个带装订孔的方框 -->
+            <template v-else-if="item.icon === 'calendar'">
+              <rect x="2.4" y="3.6" width="11.2" height="10" rx="1.6" />
+              <path d="M2.4 6.6h11.2M5.6 2.2v2.4M10.4 2.2v2.4" />
+              <path d="M5.4 9.2h.01M8 9.2h.01M10.6 9.2h.01M5.4 11.4h.01M8 11.4h.01" />
             </template>
             <!-- 回收站 -->
             <template v-else>

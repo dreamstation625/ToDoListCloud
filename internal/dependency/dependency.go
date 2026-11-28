@@ -267,7 +267,8 @@ func (s *Store) neighborsOf(db *sql.DB, query string, taskID string) ([]Node, er
 	}
 	defer rows.Close()
 
-	var out []Node
+	// 同 DetectConflicts：空结果必须是 []，不能是 null。
+	out := []Node{}
 	for rows.Next() {
 		var n Node
 		var start, end sql.NullString
@@ -339,48 +340,85 @@ type ConflictQuery struct {
 
 // DetectConflicts 查出与候选区间重叠的已排期任务。
 //
-// 用一个 SQL 就把重叠判完（start < end' AND end > start'），
-// 不要把所有任务拉到内存里两两比较：5 万条数据的项目里那样做会卡死。
-//
 // 只比较「两头都排了期」的任务：只填了一端的任务无法判断重叠，
 // 把它算成冲突会产生大量噪音，反而让真正的问题被淹没。
 // 已完成与已取消的任务也不参与——它们不会再占用时间。
 //
-// 注意日期型计划的存储口径：start_kind = 'date' 时开始落在 start_date
-// 当天的本地零点，结束落在 end_date 的次日零点（那天整天都算在内）。
-// 这里直接用库里的绝对时刻比较，与 plan.Value 的口径一致。
+// 时间口径复用 tasks.start_sort / end_sort。这两列是任务包按 plan.Value
+// 算好的绝对秒数（日期型开始取当日本地零点，日期型截止取次日本地零点）。
+// 早先的实现在这里只读 start_at，结果**日期型排期的任务永远查不出来**：
+// 它们的 start_at 是 NULL，而日期型恰恰是最常用的精度。走 sort 列还
+// 顺带用上了 idx_tasks_start_sort / idx_tasks_end_sort。
+//
+// sort 列只在经任务包写入时才算。任何绕过它的路径（导入、旧数据、
+// 直接写 SQL）都会留下 NULL，此时如果只按 sort 过滤，那些任务会
+// **静默地从冲突检测里消失**——一个只报「没冲突」的检测比报错更危险。
+// 因此这里留一条兜底分支：sort 为空的行走原始列粗筛，再在内存里用
+// plan.Value 精确算一遍。正常数据不会走到它，代价可以忽略。
 func (s *Store) DetectConflicts(q ConflictQuery) ([]Conflict, error) {
 	if !q.Start.Before(q.End) {
 		return nil, apierr.New(apierr.TaskInvalidRange, "结束时间必须晚于开始时间")
 	}
 
+	// 兜底分支的粗筛上界放宽两天：日期串与 RFC3339 串混排只用于
+	// 减少候选，不是最终判定，宁可多捞几条也不能漏。
+	looseEnd := q.End.UTC().AddDate(0, 0, 2).Format(time.RFC3339)
+
 	rows, err := s.pools.Read().Query(
-		`SELECT id, title, project_id, start_at, end_at
+		`SELECT id, title, project_id,
+		        start_kind, start_date, start_at, start_tz,
+		        end_kind,   end_date,   end_at,   end_tz,
+		        start_sort, end_sort
 		   FROM tasks
 		  WHERE deleted_at IS NULL
 		    AND status NOT IN (?, ?)
-		    AND start_at IS NOT NULL
-		    AND end_at IS NOT NULL
 		    AND id <> ?
-		    AND start_at < ?
-		    AND end_at > ?
-		  ORDER BY start_at`,
-		statusCompleted, statusCanceled,
-		q.ExcludeTaskID,
-		q.End.UTC().Format(time.RFC3339), q.Start.UTC().Format(time.RFC3339))
+		    AND start_kind IS NOT NULL
+		    AND end_kind   IS NOT NULL
+		    AND (
+		          (start_sort IS NOT NULL AND end_sort IS NOT NULL
+		           AND start_sort < ? AND end_sort > ?)
+		       OR (start_sort IS NULL
+		           AND IFNULL(start_date, start_at) < ?)
+		    )
+		  ORDER BY IFNULL(start_sort, 0)`,
+		statusCompleted, statusCanceled, q.ExcludeTaskID,
+		q.End.UTC().Unix(), q.Start.UTC().Unix(),
+		looseEnd)
 	if err != nil {
 		return nil, fmt.Errorf("查询排期冲突: %w", err)
 	}
 	defer rows.Close()
 
-	var out []Conflict
+	// 初始化为空切片而不是 nil：JSON 里 nil 序列化成 null，
+	// 前端拿 `conflicts.length` 或直接 forEach 都会炸。
+	// 「没有冲突」和「不知道有没有冲突」在协议上是两件事，
+	// 前者必须是 []。这是 Go 里最容易漏的契约问题之一。
+	out := []Conflict{}
 	for rows.Next() {
-		var c Conflict
-		var start, end string
-		if err := rows.Scan(&c.TaskID, &c.Title, &c.ProjectID, &start, &end); err != nil {
-			return nil, fmt.Errorf("读取冲突: %w", err)
+		var (
+			c                  Conflict
+			sk, sd, sa, stz    sql.NullString
+			ek, ed, ea, etz    sql.NullString
+			startSort, endSort sql.NullInt64
+		)
+		if err := rows.Scan(&c.TaskID, &c.Title, &c.ProjectID,
+			&sk, &sd, &sa, &stz,
+			&ek, &ed, &ea, &etz,
+			&startSort, &endSort); err != nil {
+			return nil, fmt.Errorf("读取冲突行: %w", err)
 		}
-		c.Start, c.End = start, end
+
+		start, end, ok := conflictBounds(sk, sd, sa, stz, ek, ed, ea, etz, startSort, endSort)
+		if !ok {
+			continue
+		}
+		// 左闭右开：重叠当且仅当 start < q.End 且 end > q.Start。
+		if !start.Before(q.End) || !end.After(q.Start) {
+			continue
+		}
+		c.Start = start.UTC().Format(time.RFC3339)
+		c.End = end.UTC().Format(time.RFC3339)
 		c.Reason = "时间区间与已有排期重叠"
 		out = append(out, c)
 	}
@@ -388,6 +426,35 @@ func (s *Store) DetectConflicts(q ConflictQuery) ([]Conflict, error) {
 		return nil, fmt.Errorf("遍历冲突: %w", err)
 	}
 	return out, nil
+}
+
+// conflictBounds 取一条任务的绝对区间。
+//
+// 优先用 sort 列（索引直接给出的秒数），为 NULL 时退回 plan.Value 精算。
+// 返回 false 表示这条任务的时间不可解释（时区坏了、日期格式坏了），
+// 此时跳过而不是报错：单条脏数据不该让整张甘特图的冲突检测废掉。
+func conflictBounds(
+	sk, sd, sa, stz sql.NullString,
+	ek, ed, ea, etz sql.NullString,
+	startSort, endSort sql.NullInt64,
+) (time.Time, time.Time, bool) {
+	if startSort.Valid && endSort.Valid {
+		return time.Unix(startSort.Int64, 0), time.Unix(endSort.Int64, 0), true
+	}
+	start := plan.Value{Kind: plan.Kind(sk.String), Date: sd.String, At: sa.String, TZ: stz.String}
+	end := plan.Value{Kind: plan.Kind(ek.String), Date: ed.String, At: ea.String, TZ: etz.String}
+	if start.IsZero() || end.IsZero() {
+		return time.Time{}, time.Time{}, false
+	}
+	st, err := start.StartInstant()
+	if err != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	en, err := end.DueInstant()
+	if err != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	return st, en, true
 }
 
 // Graph 是整张依赖图，用于前端渲染甘特图上的连线。

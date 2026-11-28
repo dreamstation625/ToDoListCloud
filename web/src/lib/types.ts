@@ -254,6 +254,246 @@ export function previewKind(mediaType: string): 'image' | 'video' | 'audio' | 'p
   return 'none'
 }
 
+/* ==========================================================================
+   排期视图：甘特图、日历、依赖、重复
+   --------------------------------------------------------------------------
+   这一组类型的共同点是「时间边界只有一个口径」：日期窗口 [from, to)、
+   全天条目 [startDate, endDate)。前端拿到的是服务端已经按窗口时区
+   换算好的本地日期（*DateLocal），不要自己再转一次——浏览器时区与
+   实例时区不一致时，多转一次就整体偏移一天。
+   ========================================================================== */
+
+/** 甘特图上的一条任务条。 */
+export interface GanttBar {
+  id: string
+  projectId: string
+  parentId: string | null
+  title: string
+  status: TaskStatus
+  priority: number
+
+  /** 日期精度时的本地日期；分钟精度时为 null。 */
+  startDate: string | null
+  endDate: string | null
+  /** 绝对时刻；无排期的一端为 null。 */
+  startAt: string | null
+  endAt: string | null
+  /** 排期是日期精度（而不是分钟精度）。 */
+  allDay: boolean
+
+  /** 开始或完成缺一端，画不成一条完整的条。 */
+  unplanned: boolean
+  /** 与同项目其它任务排期重叠。 */
+  conflict?: boolean
+}
+
+/**
+ * 尚未物化的重复发生。
+ *
+ * 这里的 `id` 是空串而不是不存在的字段：Go 的内嵌结构会把 ganttBar
+ * 的 id 一并序列化出去。前端一律用 `virtual` 判断它是预览而不是事实，
+ * 不要靠 `id` 是否存在来区分——那正是这类字段最容易被写错的地方。
+ */
+export interface GanttVirtualBar extends Omit<GanttBar, 'id'> {
+  id: string
+  virtual: true
+  occurrenceKey: string
+  seriesId: string
+}
+
+export interface GanttEdge {
+  predecessorId: string
+  successorId: string
+}
+
+export interface GanttWarning {
+  predecessorId: string
+  successorId: string
+  reason: string
+  /** 两端有一端没排期，因此无法比较。 */
+  missing?: boolean
+}
+
+export interface GanttWindow {
+  projectId: string
+  from: string
+  to: string
+  bars: GanttBar[]
+  edges: GanttEdge[]
+  /** 窗口外的未排期任务，界面上放在底部待排区。 */
+  unplanned: GanttBar[]
+  virtual: GanttVirtualBar[]
+  /** 依赖排期告警。关闭提示开关时**数据仍然返回**，只是不显示。 */
+  warnings: GanttWarning[]
+  warnEnabled: boolean
+}
+
+/** 日历上的一条内容：任务或日程。 */
+export interface CalendarCell {
+  type: 'task' | 'event'
+  /** 虚拟发生没有这个值（空串）。 */
+  id?: string
+  title: string
+  status?: TaskStatus
+
+  allDay: boolean
+  startDate?: string | null
+  endDate?: string | null
+  startAt?: string | null
+  endAt?: string | null
+
+  /** 服务端按窗口时区换算好的开始/结束日期，直接用来决定落哪一格。 */
+  startDateLocal: string
+  endDateLocal: string
+
+  /** 只排了一端的任务按那一端展示。 */
+  unplanned?: boolean
+  conflict?: boolean
+  projectId?: string
+
+  virtual?: boolean
+  occurrenceKey?: string
+  seriesId?: string
+}
+
+export interface CalendarResult {
+  from: string
+  to: string
+  items: CalendarCell[]
+  /** 窗口时区下的今天，用于高亮。 */
+  today: string
+}
+
+/** 日程。全天用 date 字段，定时用 at 字段，两组互斥。 */
+export interface CalendarEvent {
+  id: string
+  title: string
+  note: string
+  allDay: boolean
+  startDate: string | null
+  endDate: string | null
+  startAt: string | null
+  endAt: string | null
+  timeZone: string
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** 新建/更新日程的请求体。更新是整体替换，必须给全。 */
+export interface EventInput {
+  title: string
+  note?: string
+  allDay: boolean
+  startDate?: string | null
+  endDate?: string | null
+  startAt?: string | null
+  endAt?: string | null
+  timeZone?: string
+  version?: number
+}
+
+/** 依赖关系里的一侧任务。 */
+export interface DependencyNode {
+  id: string
+  title: string
+  status: TaskStatus
+  projectId: string
+  plannedStart: string | null
+  plannedEnd: string | null
+}
+
+export interface TaskDependencies {
+  predecessors: DependencyNode[]
+  successors: DependencyNode[]
+  /** 有未完成的前置，现在不能开工。 */
+  blocked: boolean
+  /** 自己是别人未完成的前置。 */
+  blocking: boolean
+}
+
+export interface ScheduleConflict {
+  taskId: string
+  title: string
+  projectId: string
+  start: string
+  end: string
+  reason: string
+}
+
+/**
+ * 单条任务的冲突检查结果。
+ *
+ * `unscheduled` 为真时不能读成「没有冲突」——那是「判断不了」。
+ * 两者在界面上必须是两句不同的话。
+ */
+export interface ConflictResult {
+  conflicts: ScheduleConflict[]
+  unscheduled: boolean
+  warnEnabled: boolean
+  conflictReason?: string
+}
+
+export type RecurrenceKind =
+  | 'daily'
+  | 'weekly'
+  | 'monthly'
+  | 'yearly'
+  | 'monthly_last_weekday'
+  | 'after_completion'
+
+/** 重复规则。字段按 kind 取用，其余留空。 */
+export interface RecurrenceRule {
+  kind: RecurrenceKind
+  interval?: number
+  /** ISO 编号，1=周一 … 7=周日。 */
+  weekdays?: number[]
+  dayOfMonth?: number
+  month?: number
+  /** 结束日期，含当天。 */
+  until?: string
+  count?: number
+  unit?: 'day' | 'hour'
+}
+
+export interface RecurrenceSeries {
+  id: string
+  resourceType: 'task' | 'event'
+  resourceId: string
+  projectId: string
+  rule: RecurrenceRule
+  timeZone: string
+  anchorAt: string
+  untilAt: string | null
+  state: 'active' | 'paused' | 'ended'
+  nextRunAt: string | null
+  generation: number
+  pausedReason: string | null
+  /** 实例的精度：真为日期型，假为分钟型。 */
+  allDay: boolean
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** 一次已落库的发生。 */
+export interface RecurrenceOccurrence {
+  seriesId: string
+  occurrenceKey: string
+  plannedAt: string
+  /** 按系列时区算出的本地日期——不要用 plannedAt 的前 10 位。 */
+  plannedDate: string
+  resourceId: string | null
+  state: string
+  prevOccurrenceKey: string | null
+}
+
+export interface RecurrencePreview {
+  occurrences: RecurrenceOccurrence[]
+  /** 完成后重复没有可预览的未来，此标记为真时不要画时间轴。 */
+  completionBased: boolean
+}
+
 /** 人类可读的文件大小。 */
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`

@@ -430,6 +430,73 @@ func TestDetectConflictsRejectsBadRange(t *testing.T) {
 	}
 }
 
+// TestDetectConflictsFindsDatePrecision 日期型排期的任务必须能被检出。
+//
+// 这是回归测试：早先的实现只读 start_at，而日期型任务的开始落在
+// start_date、start_at 为 NULL，于是「11 月 27 日一整天的任务」
+// 在冲突检测里完全不存在——检测恒返回空，比报错更糟。
+func TestDetectConflictsFindsDatePrecision(t *testing.T) {
+	e := newEnv(t)
+	e.addTask(t, "day", "整天任务", "not_started")
+	// 11-27 全天：截止点按次日本地零点算。
+	if _, err := e.pools.Write().Exec(
+		`UPDATE tasks SET start_kind='date', start_date='2026-11-27', start_tz='Asia/Shanghai',
+		        end_kind='date',   end_date='2026-11-27',   end_tz='Asia/Shanghai'
+		  WHERE id='day'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 同一天下午的候选区间，应当命中。
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	start := time.Date(2026, 11, 27, 14, 0, 0, 0, loc)
+	end := start.Add(time.Hour)
+
+	got, err := e.store.DetectConflicts(dependency.ConflictQuery{Start: start, End: end})
+	if err != nil {
+		t.Fatalf("检测失败: %v", err)
+	}
+	if len(got) != 1 || got[0].TaskID != "day" {
+		t.Fatalf("日期型排期应被检出，得到 %+v", got)
+	}
+
+	// 次日不应命中。
+	next := time.Date(2026, 11, 28, 14, 0, 0, 0, loc)
+	got, err = e.store.DetectConflicts(dependency.ConflictQuery{Start: next, End: next.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("次日不应命中，得到 %+v", got)
+	}
+}
+
+// TestDetectConflictsFindsStaleSortColumns sort 列为空的行走兜底精算。
+//
+// 只有经任务包写入才会算 start_sort / end_sort。导入、旧数据或直接
+// 写 SQL 的路径会留下 NULL，此时若只按 sort 过滤，这些任务会静默
+// 从冲突结果里消失。
+func TestDetectConflictsFindsStaleSortColumns(t *testing.T) {
+	e := newEnv(t)
+	e.addTask(t, "stale", "旧数据任务", "not_started")
+	e.schedule(t, "stale", "2026-11-27T01:00:00Z", "2026-11-27T03:00:00Z")
+	// 清掉 sort 列，模拟未经任务包写入的数据。
+	if _, err := e.pools.Write().Exec(
+		`UPDATE tasks SET start_sort=NULL, end_sort=NULL WHERE id='stale'`); err != nil {
+		t.Fatal(err)
+	}
+
+	start, _ := time.Parse(time.RFC3339, "2026-11-27T02:00:00Z")
+	end, _ := time.Parse(time.RFC3339, "2026-11-27T04:00:00Z")
+
+	got, err := e.store.DetectConflicts(dependency.ConflictQuery{Start: start, End: end})
+	if err != nil {
+		t.Fatalf("检测失败: %v", err)
+	}
+	if len(got) != 1 || got[0].TaskID != "stale" {
+		t.Fatalf("sort 列为空的记录也应被检出，得到 %+v", got)
+	}
+}
+
 // TestLoadGraph 整图读取只含项目内的边。
 func TestLoadGraph(t *testing.T) {
 	e := newEnv(t)

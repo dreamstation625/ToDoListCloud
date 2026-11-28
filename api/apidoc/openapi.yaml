@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ToDoListCloud API
-  version: 1.4.0
+  version: 1.5.0
   description: |
     单用户个人待办与排期服务的 HTTP 接口。
 
@@ -31,6 +31,16 @@ tags:
     description: 我的一天
   - name: attachments
     description: 任务附件与在线预览
+  - name: dependencies
+    description: 任务依赖与排期冲突
+  - name: gantt
+    description: 甘特图查询
+  - name: calendar
+    description: 日历查询
+  - name: events
+    description: 日程
+  - name: recurrence
+    description: 重复规则、预览与发生
 
 paths:
   /api/v1/meta:
@@ -543,6 +553,588 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Task'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/tasks/{id}/start:
+    post:
+      tags: [tasks, dependencies]
+      summary: 开工
+      description: |
+        把任务置为进行中。这是唯一带外部前置条件的状态转换：只要还有
+        未完成（且未被取消）的前置任务就返回 409，`code` 为
+        `dependency.blocked`。
+
+        与 `complete` / `cancel` / `reopen` 并列成独立端点，而不是做成
+        一个通用的「改状态」接口，因为只有它需要先查依赖图。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/ResourceId'
+      responses:
+        '200':
+          description: 开工后的任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 存在未完成的前置任务
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                code: dependency.blocked
+                message: 还有未完成的前置任务
+
+  /api/v1/tasks/{id}/dependencies:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [dependencies]
+      summary: 查询依赖
+      description: |
+        返回该任务两侧的依赖。`blocked` 与 `blocking` 是两个方向：
+        前者是「我被人挡着」，后者是「我挡着别人」。
+
+        前置被取消（`canceled`）时不再算作阻塞——它永远不会被完成了，
+        卡着没有意义。
+      responses:
+        '200':
+          description: 两侧依赖与阻塞状态
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskDependencies'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [dependencies]
+      summary: 建立依赖
+      description: |
+        建立一条「前置完成 → 后续开始」的边。请求体两种写法都接受：
+
+        - `{"predecessorId":"a","successorId":"b"}`
+        - `{"predecessorId":"a"}` —— 挂在路径任务之后，路径任务即后续
+
+        第二种更贴合界面：在任务 B 的详情页里挑一个前置时，不必在请求里
+        重复 B 的编号。若同时又传了 `successorId` 且与路径不一致，返回 400
+        而不是猜用户想连哪一条——静默按其中一边执行会让界面上的连线与
+        库里存的边对不上。
+
+        自指、重复边、成环都当场拒绝（400 / 409）。成环会让整条链永远
+        无法开工，必须在这里挡住而不是留到点「开工」时才发现。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                predecessorId: {type: string, description: 前置任务，必填}
+                successorId: {type: string, description: 可省略，省略时为路径任务}
+            example:
+              predecessorId: 8pXk2mQ0rT
+      responses:
+        '201':
+          description: 已建立
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DependencyEdge'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 会形成环
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                code: dependency.cycle
+                message: 该依赖会形成循环，无法建立
+    delete:
+      tags: [dependencies]
+      summary: 删除依赖
+      description: |
+        前置放在查询参数里而不是路径里：一条边有两个端点，路径只能承载
+        其中一个。删除不存在的边是幂等的，返回 204。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - name: predecessorId
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        '204':
+          description: 已删除（不存在时同样返回 204）
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/tasks/{id}/conflicts:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [dependencies]
+      summary: 排期冲突检查
+      description: |
+        检查该任务的排期与同项目其它任务是否重叠。区间左闭右开，
+        首尾相接不算冲突。
+
+        `unscheduled` 是这里最容易被读错的字段：它为真时**不是**「没有
+        冲突」，而是「判断不了」——任务缺了开始或完成的一端。界面上这
+        必须是两句话，不能合并成一句「无冲突」。
+
+        `warnEnabled` 是个人偏好里甘特冲突提示的开关。它的含义只是
+        「界面上是否显示提示」，不是「要不要检测」：接口总是如实返回
+        冲突，关闭开关后连数据都查不到会让各视图的口径就此分叉。
+      responses:
+        '200':
+          description: 冲突检查结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConflictResult'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/gantt:
+    get:
+      tags: [gantt]
+      summary: 甘特图数据
+      description: |
+        按本地日期窗口返回一个项目的甘特数据。窗口是左闭右开的
+        `[from, to)`，缺省为今天起 30 天，上限一年。
+
+        响应分四组，它们的语义完全不同，不能混着用：
+
+        - `bars`：窗口内有排期的任务。`conflict` 标出与同项目其它任务
+          重叠的那些。
+        - `unplanned`：缺一端排期、画不成完整条的任务。界面放在底部待排区。
+        - `virtual`：尚未物化的重复发生。**没有 `id`**，带 `occurrenceKey`
+          与 `virtual: true`。拖动它们的正确行为是「建一条正式任务」，
+          而不是「改期」——它们还不是记录。系列本身不受影响，仍会继续
+          按规则发生。
+        - `warnings`：前置的计划完成晚于后续的计划开始。
+
+        `warnEnabled` 关闭时 `warnings` **仍然返回**，只是界面不显示。
+        「不显示」和「不知道」是两件事，后端不该替客户端把数据删掉。
+
+        不做分页：一个屏幕能显示的任务是有限的，翻页只会让「整个项目的
+        全貌」这件事失去意义。规模靠窗口长度和 `limit` 控制。
+      parameters:
+        - name: projectId
+          in: query
+          required: true
+          schema: {type: string}
+        - name: from
+          in: query
+          description: 窗口起始日，包含。缺省为今天
+          schema: {type: string, format: date}
+        - name: to
+          in: query
+          description: 窗口结束日，排除。缺省为起始日 + 30 天
+          schema: {type: string, format: date}
+        - name: timeZone
+          in: query
+          description: 解释窗口与排期的时区，缺省取实例配置
+          schema: {type: string, default: Asia/Shanghai}
+        - name: includeSubprojects
+          in: query
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: 甘特窗口
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GanttWindow'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/calendar:
+    get:
+      tags: [calendar]
+      summary: 日历数据
+      description: |
+        返回日期窗口内的任务、日程与尚未物化的重复发生。这是全项目唯一
+        同时读「任务」与「日程」两个领域的地方，所以两边的区间口径必须
+        对齐：都是左闭右开。
+
+        命中方式是**区间交集**而不是按截止点筛：起止都在窗口外但跨过
+        窗口的任务同样要画——日历要回答的是「这一天出现过什么」。
+
+        三类条目混在一个 `items` 数组里，用 `type` 区分。分成三个数组
+        没有意义：周视图的每一格都要按时间顺序把它们排在一起，前端还得
+        再归并一次。
+
+        `startDateLocal` / `endDateLocal` 由服务端按窗口时区算好，前端
+        直接拿去决定落在哪一格。**不要**拿 `startAt` 自己换算：锚点是
+        「周三 00:00 Asia/Shanghai」，它的 UTC 时刻是「周二 16:00Z」，
+        任何一处漏了时区都会把这一天显示成前一天，而且只在非 UTC 时区
+        才复现。
+
+        虚拟发生（`virtual: true`）与甘特图同一口径：只有 `occurrenceKey`，
+        没有 `id`，已经物化成真任务的那些不会在这里重复出现。
+      parameters:
+        - name: from
+          in: query
+          description: 窗口起始日，包含
+          schema: {type: string, format: date}
+        - name: to
+          in: query
+          description: 窗口结束日，排除
+          schema: {type: string, format: date}
+        - name: timeZone
+          in: query
+          schema: {type: string, default: Asia/Shanghai}
+        - name: projectId
+          in: query
+          description: 只取该项目的任务；日程不属于任何项目，始终返回
+          schema: {type: string}
+        - name: includeSubprojects
+          in: query
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: 日历窗口
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CalendarWindow'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/events:
+    get:
+      tags: [events]
+      summary: 列出日程
+      description: 按开始时间升序返回全部日程。窗口查询请用 `/api/v1/calendar`。
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: 日程列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/Event'}
+    post:
+      tags: [events]
+      summary: 新建日程
+      description: |
+        日期与时刻两组字段同时接受，由 `allDay` 决定哪组生效。这与库里
+        互斥的存储方式一致，也让前端在两种精度间切换时不必换端点。
+
+        全天日程只给 `startDate` 即可：省略 `endDate` 时按「一整天」处理，
+        服务端落次日。这是最常见的输入，要求调用方自己算次日只会多一个
+        出错点。跨天日程则要显式给 `endDate`，它同样是排他的。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EventInput'}
+            example:
+              title: 项目周会
+              allDay: false
+              startAt: '2026-11-26T06:00:00Z'
+              endAt: '2026-11-26T07:00:00Z'
+              timeZone: Asia/Shanghai
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Event'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/events/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [events]
+      summary: 读取日程
+      responses:
+        '200':
+          description: 日程
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Event'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [events]
+      summary: 修改日程
+      description: |
+        完整替换语义，不是字段级合并：要求把标题、`allDay` 与对应的那组
+        时间字段一起给全，避免出现「改了半天时区，日期却还是全天」这种
+        半新半旧的状态。
+
+        必须回传 `version`。拖动改期是最容易产生并发写覆盖的动作
+        （一边拖着，另一边在手机上改了同一条），版本不符返回 409。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EventInput'}
+      responses:
+        '200':
+          description: 修改后的日程
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Event'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+    delete:
+      tags: [events]
+      summary: 删除日程
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      parameters:
+        - $ref: '#/components/parameters/RequiredVersion'
+      responses:
+        '204':
+          description: 已删除
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+
+  /api/v1/recurrence-series:
+    get:
+      tags: [recurrence]
+      summary: 列出重复系列
+      parameters:
+        - name: resourceType
+          in: query
+          schema: {type: string, enum: [task, event]}
+        - name: resourceId
+          in: query
+          schema: {type: string}
+      responses:
+        '200':
+          description: 系列列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/RecurrenceSeries'}
+    post:
+      tags: [recurrence]
+      summary: 建立重复系列
+      description: |
+        为一条任务或日程挂上重复规则。规则字符串的语法见开发文档 3.2：
+
+        - `daily(interval=3)`
+        - `weekly(byDay=MO,WE,FR)`
+        - `monthly(byMonthDay=-1)`
+        - `monthly(byWeekday=MO, index=-1)` —— 每月最后一个周一
+        - `last_business_day()`
+        - `after_completion(days=3)`
+
+        带 `byDay` 的周规则必须给出星期：`weekly()` 无法推出「一周里的
+        哪几天」，因此被拒绝而不是猜一个缺省值。
+
+        `allDay` 显式声明精度。它必须能被单独指定：光看规则推不出实例
+        该用「周三一整天」还是「周三 09:00」，而精度决定了生成的计划值
+        是日期还是时刻。省略时按 `anchorAt` 的格式推断——传
+        `2026-11-25` 是日期精度，传 RFC 3339 是分钟精度。
+
+        第一次发生不另建实例：调用方通常刚建了模板任务，它就是第一次。
+        这里只记一条发生记录，避免同一时刻出现两条任务。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resourceId, rule]
+              properties:
+                resourceType:
+                  type: string
+                  enum: [task, event]
+                  default: task
+                resourceId: {type: string, description: 模板任务或日程}
+                projectId: {type: string, description: 实例落在哪个项目}
+                rule: {type: string, example: 'weekly(byDay=MO,WE,FR)'}
+                timeZone: {type: string, default: Asia/Shanghai}
+                anchorAt:
+                  type: string
+                  description: 第一次发生。日期精度传 YYYY-MM-DD，分钟精度传 RFC 3339
+                  example: '2026-11-25'
+                allDay:
+                  type: boolean
+                  description: 省略时按 anchorAt 的格式推断
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecurrenceSeries'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/recurrence-series/preview:
+    post:
+      tags: [recurrence]
+      summary: 预览发生
+      description: |
+        按规则与窗口算出将要发生的时刻，**不落库**。界面与 API 共用这
+        一个入口：前端画预览、验收脚本断言「每月最后一个工作日」都调它。
+
+        完成后重复（`after_completion`）没有可预览的未来。此时返回空
+        `occurrences` 并显式带上 `completionBased: true`，让前端提示
+        「完成后自动生成下一次」而不是画一条空时间轴——空数组本身会被
+        误读成「没有安排」。
+
+        每条发生带 `occurrenceKey`。它一经生成就不再变化，即使用户改期
+        也不改——这正是「改期记例外而不是重新生成一次」能成立的基础。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rule, anchorAt]
+              properties:
+                rule: {type: string, example: 'monthly(byWeekday=MO, index=-1)'}
+                timeZone: {type: string, default: Asia/Shanghai}
+                anchorAt:
+                  type: string
+                  description: 第一次发生。日期精度传 YYYY-MM-DD，分钟精度传 RFC 3339
+                allDay:
+                  type: boolean
+                  description: |
+                    省略时按 anchorAt 的格式推断。从库里读出的系列必须显式
+                    传它：`anchorAt` 在库里一律是 RFC 3339，靠格式推断会把
+                    日期精度的系列判成分钟精度，生成的发生标识与已物化的
+                    全部对不上。
+                from: {type: string, format: date}
+                to: {type: string, format: date}
+                limit: {type: integer, minimum: 1, maximum: 500, default: 100}
+      responses:
+        '200':
+          description: 预览结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  occurrences:
+                    type: array
+                    items: {$ref: '#/components/schemas/RecurrenceOccurrence'}
+                  completionBased:
+                    type: boolean
+                    description: 为真时 occurrences 必然为空，因为完成后重复没有未来
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/recurrence-series/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [recurrence]
+      summary: 读取系列
+      responses:
+        '200':
+          description: 系列
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecurrenceSeries'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/recurrence-series/{id}/pause:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [recurrence]
+      summary: 暂停系列
+      description: 允许空体。`reason` 只是可选的解释，会原样存下来供界面展示。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: {type: string}
+      responses:
+        '200':
+          description: 暂停后的系列
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecurrenceSeries'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/recurrence-series/{id}/resume:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [recurrence]
+      summary: 恢复系列
+      description: |
+        空体表示「按规则重新推算下一次」，这正是最常见的用法。也可以传
+        `nextRunAt` 指定一个具体的下一次时刻。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nextRunAt: {type: string, format: date-time}
+      responses:
+        '200':
+          description: 恢复后的系列
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecurrenceSeries'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/recurrence-series/{id}/occurrences:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [recurrence]
+      summary: 列出已发生
+      description: |
+        按计划时刻升序返回一条系列的所有发生记录，包含已物化与已取消的。
+
+        `plannedDate` 由服务端给出而不是让前端拿 `plannedAt` 自己换算：
+        锚点是「周三 00:00 Asia/Shanghai」，它的 UTC 时刻是「周二
+        16:00Z」，任何一处漏了时区都会把这一天显示成前一天。
+      responses:
+        '200':
+          description: 发生列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/RecurrenceOccurrence'}
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1174,6 +1766,310 @@ components:
         theme: {type: string, enum: [light, dark, system]}
         ganttWarn: {type: boolean}
         overdueLimit: {type: integer}
+
+    DependencyEdge:
+      type: object
+      properties:
+        predecessorId: {type: string}
+        successorId: {type: string}
+        createdAt: {type: string, format: date-time}
+
+    DependencyNode:
+      type: object
+      description: 依赖图上的一个邻接任务，带标题与状态便于前端直接渲染。
+      properties:
+        id: {type: string}
+        title: {type: string}
+        status:
+          type: string
+          enum: [not_started, in_progress, completed, canceled]
+        projectId: {type: string}
+        plannedStart:
+          type: [string, 'null']
+          format: date-time
+          description: 计划开始的绝对时刻，未排期时为空
+        plannedEnd:
+          type: [string, 'null']
+          format: date-time
+          description: 计划结束的绝对时刻，未排期时为空
+
+    TaskDependencies:
+      type: object
+      properties:
+        predecessors:
+          type: array
+          description: 必须先完成的任务
+          items: {$ref: '#/components/schemas/DependencyNode'}
+        successors:
+          type: array
+          description: 被当前任务挡着的任务
+          items: {$ref: '#/components/schemas/DependencyNode'}
+        blocked:
+          type: boolean
+          description: 还有未完成（且未取消）的前置，当前任务不能开工
+        blocking:
+          type: boolean
+          description: 当前任务还没完成，挡着后续任务
+
+    ScheduleConflict:
+      type: object
+      description: 与查询任务排期重叠的另一条任务。
+      properties:
+        taskId: {type: string}
+        title: {type: string}
+        projectId: {type: string}
+        start: {type: string, format: date-time, description: 冲突区间起点，UTC}
+        end: {type: string, format: date-time, description: 冲突区间终点，UTC，排他}
+        reason: {type: string, description: 可读原因，供界面直接展示}
+
+    ConflictResult:
+      type: object
+      properties:
+        conflicts:
+          type: array
+          items: {$ref: '#/components/schemas/ScheduleConflict'}
+        unscheduled:
+          type: boolean
+          description: |
+            为真表示「判断不了」而不是「没有冲突」——任务缺了开始或完成
+            的一端。界面上这必须是两句不同的话。
+        warnEnabled:
+          type: boolean
+          description: 个人偏好里甘特冲突提示的开关，只影响显示，不影响检测
+        conflictReason:
+          type: string
+          description: unscheduled 为真时解释原因
+
+    GanttBar:
+      type: object
+      properties:
+        id: {type: string}
+        projectId: {type: string}
+        parentId: {type: [string, 'null']}
+        title: {type: string}
+        status:
+          type: string
+          enum: [not_started, in_progress, completed, canceled]
+        priority: {type: integer, minimum: -2, maximum: 2}
+        startDate:
+          type: [string, 'null']
+          format: date
+          description: 日期精度时的本地日期；分钟精度时为 null
+        endDate:
+          type: [string, 'null']
+          format: date
+          description: 日期精度时的本地日期（含这一天，不是排他次日）
+        startAt:
+          type: [string, 'null']
+          format: date-time
+          description: 绝对时刻，无排期的一端为 null
+        endAt:
+          type: [string, 'null']
+          format: date-time
+        allDay:
+          type: boolean
+          description: 这条任务的排期是日期精度
+        unplanned:
+          type: boolean
+          description: 开始或完成缺一端，画不成一条完整的条
+        conflict:
+          type: boolean
+          description: 与同项目其它任务重叠
+
+    GanttVirtualBar:
+      type: object
+      description: |
+        尚未物化的重复发生。**没有 id**（该字段为空串），必须靠 `virtual`
+        判断它是预览而不是事实；拖动它的正确行为是「建一条正式任务」
+        而不是「改期」，且系列本身不动，仍会继续按规则发生。
+      allOf:
+        - $ref: '#/components/schemas/GanttBar'
+      properties:
+        virtual: {type: boolean, enum: [true]}
+        occurrenceKey: {type: string, description: 这次发生的稳定标识}
+        seriesId: {type: string}
+
+    GanttWarning:
+      type: object
+      description: 一次「前置还没做完，后面就要开始」的排期告警。
+      properties:
+        predecessorId: {type: string}
+        successorId: {type: string}
+        reason: {type: string}
+        missing:
+          type: boolean
+          description: 两端有一端没排期，因此无法比较
+
+    GanttWindow:
+      type: object
+      properties:
+        projectId: {type: string}
+        from: {type: string, format: date, description: 窗口起始日，包含}
+        to: {type: string, format: date, description: 窗口结束日，排除}
+        bars:
+          type: array
+          items: {$ref: '#/components/schemas/GanttBar'}
+        edges:
+          type: array
+          items: {$ref: '#/components/schemas/DependencyEdge'}
+        unplanned:
+          type: array
+          description: 窗口外的未排期任务，界面上放在底部待排区
+          items: {$ref: '#/components/schemas/GanttBar'}
+        virtual:
+          type: array
+          description: 尚未物化的重复发生，与 bars 分开而不是混在一起
+          items: {$ref: '#/components/schemas/GanttVirtualBar'}
+        warnings:
+          type: array
+          description: warnEnabled 关闭时仍然返回，只是界面不显示
+          items: {$ref: '#/components/schemas/GanttWarning'}
+        warnEnabled: {type: boolean}
+
+    CalendarCell:
+      type: object
+      description: 日历上的一格内容。任务与日程混在同一个数组里，用 `type` 区分。
+      properties:
+        type: {type: string, enum: [task, event]}
+        id: {type: string}
+        title: {type: string}
+        status:
+          type: string
+          enum: [not_started, in_progress, completed, canceled]
+        allDay: {type: boolean}
+        startDate: {type: [string, 'null'], format: date}
+        endDate: {type: [string, 'null'], format: date}
+        startAt: {type: [string, 'null'], format: date-time}
+        endAt: {type: [string, 'null'], format: date-time}
+        startDateLocal:
+          type: string
+          format: date
+          description: 按窗口时区算好的开始日期，前端直接用它决定落在哪一格
+        endDateLocal:
+          type: string
+          format: date
+          description: 按窗口时区算好的最后一天
+        unplanned:
+          type: boolean
+          description: 只对任务有意义，只排一端时按那一端展示
+        conflict: {type: boolean}
+        projectId: {type: string}
+        virtual:
+          type: boolean
+          description: 尚未物化的重复发生，只有 occurrenceKey，没有 id
+        occurrenceKey: {type: string}
+        seriesId: {type: string}
+
+    CalendarWindow:
+      type: object
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/CalendarCell'}
+        today:
+          type: string
+          format: date
+          description: 窗口时区下的今天，前端用来高亮与判断逾期
+
+    Event:
+      type: object
+      properties:
+        id: {type: string}
+        title: {type: string}
+        note: {type: string}
+        allDay:
+          type: boolean
+          description: 为真时用 startDate/endDate，为假时用 startAt/endAt，另一组为 null
+        startDate:
+          type: [string, 'null']
+          format: date
+          description: 本地日期。全天日程的 endDate 是排他的：一日活动落次日
+        endDate: {type: [string, 'null'], format: date}
+        startAt: {type: [string, 'null'], format: date-time}
+        endAt: {type: [string, 'null'], format: date-time}
+        timeZone:
+          type: string
+          description: 按记录自己的时区解释，不跟随请求方的偏好
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+
+    EventInput:
+      type: object
+      description: |
+        日期与时刻两组字段同时接受，由 `allDay` 决定哪组生效。更新是完整
+        替换语义，因此同样要求给全，避免出现「改了半天时区，日期却还是
+        全天」这种半新半旧的状态。
+      required: [title]
+      properties:
+        title: {type: string, maxLength: 500}
+        note: {type: string}
+        allDay: {type: boolean, default: false}
+        startDate:
+          type: string
+          format: date
+          description: 全天日程必填。省略 endDate 时按一整天处理，服务端落次日
+        endDate: {type: string, format: date, description: 排他边界}
+        startAt: {type: string, format: date-time}
+        endAt: {type: string, format: date-time}
+        timeZone: {type: string, default: Asia/Shanghai}
+        version: {type: integer, description: 修改时必填}
+
+    RecurrenceSeries:
+      type: object
+      properties:
+        id: {type: string}
+        resourceType: {type: string, enum: [task, event]}
+        resourceId: {type: string, description: 模板资源}
+        projectId:
+          type: string
+          description: 与模板分开存：改了模板所在项目，已生成的实例不该搬家
+        rule:
+          type: string
+          example: 'weekly(byDay=MO,WE,FR)'
+          description: 规则字符串，语法见开发文档 3.2
+        timeZone: {type: string}
+        anchorAt: {type: string, description: 起点，库里一律存 RFC 3339}
+        untilAt: {type: [string, 'null'], format: date-time}
+        state: {type: string, enum: [active, paused]}
+        nextRunAt: {type: [string, 'null'], format: date-time}
+        generation:
+          type: integer
+          description: 每次「修改本次及以后」自增，用来让旧的未决发生失效
+        pausedReason: {type: [string, 'null']}
+        allDay:
+          type: boolean
+          description: |
+            系列按日期精度推进。必须显式保存：光看规则推不出实例该用
+            「周三一整天」还是「周三 09:00」，而精度决定了生成的计划值
+            是日期还是时刻。
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+
+    RecurrenceOccurrence:
+      type: object
+      properties:
+        seriesId: {type: string}
+        occurrenceKey:
+          type: string
+          description: |
+            这次发生的稳定标识，用于去重。一经生成就不再变化，即使用户
+            改期也不改——这是「改期记例外而不是重新生成一次」能成立的
+            基础。
+        plannedAt: {type: string, format: date-time}
+        plannedDate:
+          type: string
+          format: date
+          description: |
+            plannedAt 在系列时区下的本地日期，由服务端算好。让前端自己
+            换算，任何一处漏了时区都会把这一天显示成前一天，而且只在
+            非 UTC 时区才复现。
+        resourceId: {type: [string, 'null'], description: 物化出来的任务或日程}
+        state: {type: string}
+        prevOccurrenceKey: {type: [string, 'null']}
 
     PlanValue:
       type: [object, 'null']

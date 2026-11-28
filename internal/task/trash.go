@@ -272,6 +272,18 @@ func (s *Store) Purge(id string) error {
 		}
 	}
 
+	// 模板任务被彻底删除后，它的重复系列不能留着。
+	//
+	// recurrence_series 没有指向 tasks 的外键（它可以指向任务或日程，
+	// 无法建单一外键），因此删任务不会级联删系列。留下的话后台作业会
+	// 继续按规则物化实例，而那些实例的模板内容已经不存在了——表现为
+	// 「删掉的任务每天又冒出来一条」。
+	//
+	// 只删 resource_id 明确指向这批任务、且已经没有任何实现例的系列。
+	if err := purgeOrphanSeries(tx, ids); err != nil {
+		return err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -460,4 +472,57 @@ func decodeTrashCursor(s string) (string, string, error) {
 		return "", "", apierr.New(apierr.InvalidArgument, "回收站游标格式无效")
 	}
 	return parts[0], parts[1], nil
+}
+
+// purgeOrphanSeries 删除模板任务已被彻底删除的重复系列。
+//
+// 判据是「系列挂在被删的这批任务上，且已经没有任何实现例」。
+// 保留仍有实例的系列是有意的：那些实例是历史事实，删掉它们等于
+// 抹掉记录；而系列本身此时已经没有模板可复制，无法再生出新实例，
+// 所以下一次物化会失败，需要有「模板缺失」这个可观测的失败
+// 而不是静默地生成空标题任务。
+func purgeOrphanSeries(tx *sql.Tx, taskIDs []string) error {
+	if len(taskIDs) == 0 {
+		return nil
+	}
+	holders := strings.TrimSuffix(strings.Repeat("?,", len(taskIDs)), ",")
+	args := make([]any, len(taskIDs))
+	for i, id := range taskIDs {
+		args[i] = id
+	}
+
+	rows, err := tx.Query(
+		`SELECT s.id
+		   FROM recurrence_series s
+		  WHERE s.resource_type = 'task'
+		    AND s.resource_id IN (`+holders+`)
+		    AND NOT EXISTS (
+		        SELECT 1 FROM recurrence_occurrences o
+		         WHERE o.series_id = s.id AND o.resource_id IS NOT NULL
+		           AND o.resource_id <> s.resource_id
+		    )`, args...)
+	if err != nil {
+		return fmt.Errorf("查询孤儿系列: %w", err)
+	}
+	var seriesIDs []string
+	for rows.Next() {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
+			rows.Close()
+			return fmt.Errorf("读取系列 id: %w", err)
+		}
+		seriesIDs = append(seriesIDs, sid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, sid := range seriesIDs {
+		// occurrences 有 ON DELETE CASCADE，跟着一起走。
+		if _, err := tx.Exec(`DELETE FROM recurrence_series WHERE id = ?`, sid); err != nil {
+			return fmt.Errorf("删除孤儿系列: %w", err)
+		}
+	}
+	return nil
 }

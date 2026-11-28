@@ -581,7 +581,9 @@ func Preview(rule Rule, a Anchor, from, to time.Time, limit int) ([]Occurrence, 
 		return nil, nil
 	}
 
-	var out []Occurrence
+	// 空切片而不是 nil：Preview 的结果会直接进 JSON，
+	// nil 会变成 null，前端 `preview.length` 就炸了。
+	out := []Occurrence{}
 	for i := 1; ; i++ {
 		occ, ok, err := Next(rule, a, i)
 		if err != nil {

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
 	"github.com/dreamstation625/ToDoListCloud/internal/plan"
@@ -300,20 +301,68 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 
 // 状态转换走独立端点：完成动作要写截止快照，不能和改排期混在一个 PATCH 里。
 func (s *Server) handleCompleteTask(w http.ResponseWriter, r *http.Request) {
-	t, err := s.tasks.Complete(r.PathValue("id"))
+	id := r.PathValue("id")
+	t, err := s.tasks.Complete(id)
 	if err != nil {
 		apierr.Write(w, err)
 		return
 	}
+
+	// 完成后派生下一次。
+	//
+	// 派生失败不影响完成结果：任务确实完成了，这是既成事实；
+	// 派生只是个副作用。把失败记进日志让它可以被补救，
+	// 而不是让用户看到「完成失败」——那会诱使他再点一次，
+	// 而重复提交完成本身就是被幂等挡住的操作。
+	s.spawnNextAfterCompletion(id, t.CompletedAt)
+
 	writeJSON(w, http.StatusOK, t)
 }
 
+// spawnNextAfterCompletion 在任务属于完成后重复系列时派生下一次。
+//
+// 去重靠「系列 + 前一次实例」，因此重复提交完成最多派生一次。
+func (s *Server) spawnNextAfterCompletion(taskID string, completedAt *string) {
+	seriesID, _, err := s.series.MaterializeSeriesIDFor(taskID)
+	if err != nil || seriesID == "" {
+		return // 不属于任何系列，这是绝大多数任务。
+	}
+	at := time.Now().UTC()
+	if completedAt != nil {
+		if t, err := time.Parse(time.RFC3339, *completedAt); err == nil {
+			at = t
+		}
+	}
+	nextID, err := s.series.SpawnNextAfterCompletion(seriesID, taskID, at)
+	if err != nil {
+		s.log.Warn("派生下一次重复实例失败",
+			"seriesId", seriesID, "taskId", taskID, "error", err)
+		return
+	}
+	if nextID != "" {
+		s.log.Info("已派生下一次重复实例", "seriesId", seriesID, "taskId", nextID)
+	}
+}
+
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
-	t, err := s.tasks.Cancel(r.PathValue("id"))
+	id := r.PathValue("id")
+	t, err := s.tasks.Cancel(id)
 	if err != nil {
 		apierr.Write(w, err)
 		return
 	}
+
+	// 取消完成后重复系列的当前实例时暂停系列。
+	//
+	// 需求原文：「采用完成后重复的任务在取消本次后暂停系列，可以手动
+	// 指定下一次计划以恢复」。暂停而不是继续推算，是因为这类规则的
+	// 下一次依赖实际完成时刻——取消意味着没有完成时刻，推算无从下手。
+	if seriesID, _, err := s.series.MaterializeSeriesIDFor(id); err == nil && seriesID != "" {
+		if _, err := s.series.Pause(seriesID, "当前实例已取消"); err != nil {
+			s.log.Warn("暂停重复系列失败", "seriesId", seriesID, "error", err)
+		}
+	}
+
 	writeJSON(w, http.StatusOK, t)
 }
 

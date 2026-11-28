@@ -27,6 +27,16 @@ export const router = createRouter({
       redirect: '/tasks',
     },
     {
+      path: '/gantt',
+      name: 'gantt',
+      component: () => import('@/views/GanttView.vue'),
+    },
+    {
+      path: '/calendar',
+      name: 'calendar',
+      component: () => import('@/views/CalendarView.vue'),
+    },
+    {
       path: '/trash',
       name: 'trash',
       component: () => import('@/views/TrashView.vue'),

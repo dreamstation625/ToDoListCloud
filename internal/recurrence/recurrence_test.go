@@ -600,3 +600,73 @@ func TestWeekdayNumConversion(t *testing.T) {
 		}
 	}
 }
+
+// TestPreviewAllDayOverridesFormatInference 是一条真实 bug 的回归测试。
+//
+// 现象：日期精度的重复系列，已经物化的那一次又被当成未到期的虚拟发生
+// 画了一遍，日历上同一件事出现两次。
+//
+// 根因：系列存库后 anchor_at 一律是 RFC 3339（库里不存「只有日期」这种
+// 半截值），预览把库里的值原样丢回来时，isDateOnly 恒为 false，日期精度
+// 被算成分钟精度，生成的发生标识是 "2026-11-25T00:00" 而不是
+// "2026-11-25"——与库里已物化的 key 全部对不上，去重表就此失效。
+//
+// 这个 bug 只在「日期精度 + 已有物化发生」同时成立时复现，
+// 纯分钟精度的测试完全测不出来。
+func TestPreviewAllDayOverridesFormatInference(t *testing.T) {
+	s := &Store{}
+	rule := Rule{Kind: Daily}.String()
+	// 库里读出来的锚点长这样：本地零点，但序列化成 UTC 的 RFC 3339。
+	const dbAnchor = "2026-11-24T16:00:00Z"
+
+	t.Run("不传 allDay 时按格式推断，得到分钟精度的 key", func(t *testing.T) {
+		occs, err := s.Preview(PreviewRequest{
+			Rule: rule, TimeZone: "Asia/Shanghai", Anchor: dbAnchor,
+			From: "2026-11-25", To: "2026-11-27",
+		})
+		if err != nil {
+			t.Fatalf("预览: %v", err)
+		}
+		// 这正是 bug 的表现形态：key 带着 T00:00，与库里的日期 key 对不上。
+		if len(occs) == 0 || occs[0].Key != "2026-11-25T00:00" {
+			t.Fatalf("按格式推断应得到分钟精度 key，得到 %+v", occs)
+		}
+	})
+
+	t.Run("显式传 allDay 时得到日期精度的 key", func(t *testing.T) {
+		allDay := true
+		occs, err := s.Preview(PreviewRequest{
+			Rule: rule, TimeZone: "Asia/Shanghai", Anchor: dbAnchor,
+			AllDay: &allDay,
+			From:   "2026-11-25", To: "2026-11-27",
+		})
+		if err != nil {
+			t.Fatalf("预览: %v", err)
+		}
+		if len(occs) == 0 {
+			t.Fatal("应当有发生")
+		}
+		// 与 keyFor 在 AllDay 为真时的口径一致，这样才能命中库里的物化记录。
+		if occs[0].Key != "2026-11-25" {
+			t.Errorf("日期精度的 key 应为 2026-11-25，得到 %s", occs[0].Key)
+		}
+		if occs[0].PlannedDate != "2026-11-25" {
+			t.Errorf("本地日期应为 2026-11-25，得到 %s", occs[0].PlannedDate)
+		}
+	})
+
+	t.Run("显式传 allDay=false 时不被日期格式纠正回来", func(t *testing.T) {
+		notAllDay := false
+		occs, err := s.Preview(PreviewRequest{
+			Rule: rule, TimeZone: "Asia/Shanghai", Anchor: "2026-11-25",
+			AllDay: &notAllDay,
+			From:   "2026-11-25", To: "2026-11-27",
+		})
+		if err != nil {
+			t.Fatalf("预览: %v", err)
+		}
+		if len(occs) == 0 || occs[0].Key != "2026-11-25T00:00" {
+			t.Fatalf("显式的 allDay=false 应当胜过日期格式推断，得到 %+v", occs)
+		}
+	})
+}

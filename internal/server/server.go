@@ -14,8 +14,11 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/config"
 	"github.com/dreamstation625/ToDoListCloud/internal/convert"
 	"github.com/dreamstation625/ToDoListCloud/internal/db"
+	"github.com/dreamstation625/ToDoListCloud/internal/dependency"
+	"github.com/dreamstation625/ToDoListCloud/internal/event"
 	"github.com/dreamstation625/ToDoListCloud/internal/myday"
 	"github.com/dreamstation625/ToDoListCloud/internal/project"
+	"github.com/dreamstation625/ToDoListCloud/internal/recurrence"
 	"github.com/dreamstation625/ToDoListCloud/internal/task"
 	"github.com/dreamstation625/ToDoListCloud/internal/view"
 	"github.com/dreamstation625/ToDoListCloud/web"
@@ -32,6 +35,9 @@ type Server struct {
 	views       *view.Store
 	myday       *myday.Store
 	attachments *attachment.Store
+	events      *event.Store
+	deps        *dependency.Store
+	series      *recurrence.Store
 	converter   convert.Converter
 	start       time.Time
 	build       BuildInfo
@@ -63,6 +69,11 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		TempDir:        cfg.TempDir(),
 		MaxBytes:       cfg.MaxUploadBytes,
 	})
+	deps := dependency.NewStore(pools)
+
+	// 开工前校验前置是否都完成。用回调接线，让 task 与 dependency
+	// 两个领域包互不相识——它们各自只需要连接池。
+	tasks.SetStartGuard(deps.EnsureStartable)
 
 	// 彻底删除任务时清理物理文件。用回调而不是让 task 直接依赖
 	// attachment 包，避免两个包互相 import 成环。
@@ -78,10 +89,27 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		}
 	})
 
+	// 重复物化需要能建任务，也需要能改系列的进度，两者都在这里接线。
+	series := recurrence.NewStore(pools)
+	series.SetSpawner(func(in recurrence.SpawnInput) (string, error) {
+		t, err := tasks.Create(task.CreateInput{
+			ProjectID: in.ProjectID,
+			Title:     in.Title,
+			Body:      in.Body,
+			Start:     in.Start,
+			End:       in.End,
+			Estimate:  in.Estimate,
+		})
+		if err != nil {
+			return "", err
+		}
+		return t.ID, nil
+	})
+
 	return &Server{
-		cfg:         cfg,
-		pools:       pools,
-		log:         log,
+		cfg:   cfg,
+		pools: pools,
+		log:   log,
 		auth: auth.NewService(pools, auth.Options{
 			CookieSecure:   auth.CookieSecureMode(cfg.CookieSecure),
 			TrustProxy:     cfg.TrustProxy,
@@ -92,6 +120,9 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		views:       view.NewStore(pools),
 		myday:       myday.NewStore(pools, loc),
 		attachments: attachments,
+		events:      event.NewStore(pools),
+		deps:        deps,
+		series:      series,
 		converter:   newConverter(cfg, log),
 		start:       time.Now(),
 		build:       build,
@@ -149,6 +180,36 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", s.requireAuth(s.handleCompleteTask))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.requireAuth(s.handleCancelTask))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.requireAuth(s.handleReopenTask))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/start", s.requireAuth(s.handleStartTask))
+
+	// 任务依赖。DELETE 把前置放在查询参数里：一条边有两个端点，
+	// 路径只能承载其中一个。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/dependencies", s.requireAuth(s.handleListDependencies))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/dependencies", s.requireAuth(s.handleAddDependency))
+	mux.HandleFunc("DELETE /api/v1/tasks/{id}/dependencies", s.requireAuth(s.handleRemoveDependency))
+	// 排期冲突检查。与甘特图共用同一套重叠判定。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/conflicts", s.requireAuth(s.handleTaskConflicts))
+
+	// 甘特图与日历。两者都按日期窗口查询，未到期的重复发生只在这两个
+	// 接口出现，带 occurrenceKey 与 virtual 标记，没有独立 id。
+	mux.HandleFunc("GET /api/v1/gantt", s.requireAuth(s.handleGantt))
+	mux.HandleFunc("GET /api/v1/calendar", s.requireAuth(s.handleCalendar))
+
+	// 日程。
+	mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleListEvents))
+	mux.HandleFunc("POST /api/v1/events", s.requireAuth(s.handleCreateEvent))
+	mux.HandleFunc("GET /api/v1/events/{id}", s.requireAuth(s.handleGetEvent))
+	mux.HandleFunc("PATCH /api/v1/events/{id}", s.requireAuth(s.handlePatchEvent))
+	mux.HandleFunc("DELETE /api/v1/events/{id}", s.requireAuth(s.handleDeleteEvent))
+
+	// 重复系列。预览不落库，界面与 API 共用同一个入口。
+	mux.HandleFunc("GET /api/v1/recurrence-series", s.requireAuth(s.handleListSeries))
+	mux.HandleFunc("POST /api/v1/recurrence-series", s.requireAuth(s.handleCreateSeries))
+	mux.HandleFunc("POST /api/v1/recurrence-series/preview", s.requireAuth(s.handlePreviewSeries))
+	mux.HandleFunc("GET /api/v1/recurrence-series/{id}", s.requireAuth(s.handleGetSeries))
+	mux.HandleFunc("POST /api/v1/recurrence-series/{id}/pause", s.requireAuth(s.handlePauseSeries))
+	mux.HandleFunc("POST /api/v1/recurrence-series/{id}/resume", s.requireAuth(s.handleResumeSeries))
+	mux.HandleFunc("GET /api/v1/recurrence-series/{id}/occurrences", s.requireAuth(s.handleListOccurrences))
 
 	// 回收站。恢复与彻底删除分开：前者可撤销，后者不可逆。
 	mux.HandleFunc("GET /api/v1/trash", s.requireAuth(s.handleListTrash))

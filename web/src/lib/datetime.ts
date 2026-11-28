@@ -132,3 +132,142 @@ export function formatPlanWithHint(v: PlanValue | null, timeZone: string): strin
       : relativeDays(v.at ?? '', v.timeZone || timeZone)
   return rel ? `${base} · ${rel}` : base
 }
+
+/* ==========================================================================
+   排期视图用的日期算术
+   --------------------------------------------------------------------------
+   两类值必须分开处理，混用就会在时区边界上错一天：
+     - 日历日串（YYYY-MM-DD）：用它自己算，全程走 Date.UTC 的日序号，
+       不经过任何本地时区换算。
+     - 绝对时刻（RFC 3339）：按记录自己的时区做「本地日历日 + n 天」，
+       而不是简单加 24 小时——夏令时切换日一天只有 23 小时。
+   ========================================================================== */
+
+/** 把 YYYY-MM-DD 解析成 UTC 毫秒（仅用于日序号计算，不代表真实时刻）。 */
+function dateToUTC(date: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (!m) return NaN
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+}
+
+function utcToDate(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
+}
+
+/** 日历日加 n 天。month 溢出不需特殊处理：Date.UTC 会自动进位。 */
+export function addDays(date: string, n: number): string {
+  const t = dateToUTC(date)
+  if (Number.isNaN(t)) return date
+  return utcToDate(t + n * 86400000)
+}
+
+/** b - a 的天数差。两端都是日历日串。 */
+export function daysBetween(a: string, b: string): number {
+  return (dateToUTC(b) - dateToUTC(a)) / 86400000
+}
+
+/** 日历日的星期，0=周日 … 6=周六。 */
+export function weekdayOf(date: string): number {
+  const t = dateToUTC(date)
+  if (Number.isNaN(t)) return 0
+  return new Date(t).getUTCDay()
+}
+
+const WEEKDAY_SHORT = ['日', '一', '二', '三', '四', '五', '六']
+
+export function weekdayLabel(date: string): string {
+  return WEEKDAY_SHORT[weekdayOf(date)] ?? ''
+}
+
+/** 把绝对时刻按指定时区拆成日历日与钟点。 */
+function localParts(iso: string, timeZone: string): { date: string; hour: number; minute: number; second: number } | null {
+  const t = new Date(iso)
+  if (Number.isNaN(t.getTime())) return null
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    })
+    const parts = fmt.formatToParts(t)
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
+    return {
+      date: `${get('year')}-${get('month')}-${get('day')}`,
+      hour: Number(get('hour')) % 24,
+      minute: Number(get('minute')),
+      second: Number(get('second')),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 绝对时刻在指定时区下的日历日。 */
+export function localDateOf(iso: string, timeZone: string): string {
+  return localParts(iso, timeZone)?.date ?? iso.slice(0, 10)
+}
+
+/**
+ * 把一个绝对时刻按「它自己时区下的日历日」平移 n 天，返回新的绝对时刻。
+ *
+ * 为什么不能直接 Add(n*24h)：
+ *   夏令时切换日一天只有 23 小时，加 24 小时会把「周三 09:00 的会」
+ *   漂成 10:00，而且不报错——只会在几个月后表现为「时间不对」。
+ *
+ * 做法是标准的两趟求偏移：先把墙钟时间当作 UTC 造一个假时刻，用它
+ * 与真实时刻的差得到当时的偏移，再用这个偏移把目标墙钟换回真时刻。
+ * 换完用新时刻重算一次偏移，覆盖「跨过切换点后偏移变了」的情况。
+ */
+export function shiftInstant(iso: string, timeZone: string, days: number): string {
+  const p = localParts(iso, timeZone)
+  if (!p) return iso
+  const wall = Date.UTC(
+    Number(p.date.slice(0, 4)),
+    Number(p.date.slice(5, 7)) - 1,
+    Number(p.date.slice(8, 10)),
+    p.hour,
+    p.minute,
+    p.second,
+  )
+  const actual = new Date(iso).getTime()
+  const target = wall + days * 86400000
+
+  let offset = wall - actual
+  let guess = target - offset
+  // 第二趟：用猜出来的时刻重新求偏移。跨 DST 切换时两趟就够。
+  const p2 = localParts(new Date(guess).toISOString(), timeZone)
+  if (p2) {
+    const wall2 = Date.UTC(
+      Number(p2.date.slice(0, 4)),
+      Number(p2.date.slice(5, 7)) - 1,
+      Number(p2.date.slice(8, 10)),
+      p2.hour,
+      p2.minute,
+      p2.second,
+    )
+    offset = wall2 - guess
+    guess = target - offset
+  }
+  return new Date(guess).toISOString().replace(/\.\d{3}Z$/, 'Z')
+}
+
+/** 生成从 start 起连续 n 天的日历日列表。窗口是左闭右开的。 */
+export function dateRange(start: string, n: number): string[] {
+  const out: string[] = []
+  for (let i = 0; i < n; i++) out.push(addDays(start, i))
+  return out
+}
+
+/** 「11/27」这种紧凑日期，用于甘特图与日历的表头。 */
+export function formatCompact(date: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (!m) return date
+  return `${Number(m[2])}/${Number(m[3])}`
+}

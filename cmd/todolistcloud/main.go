@@ -175,6 +175,16 @@ func runServe(args []string) error {
 		FrontendAt: frontendAt,
 	})
 
+	// 重复实例的两条驱动：启动补齐 + 定时物化。
+	//
+	// 为什么必须有启动补齐：停机期间到期的发生不会自己冒出来。
+	// 没有这一步，服务器半夜重启一次，第二天就少了一整批重复任务，
+	// 而且少得无声无息——这正是 AC-07 要求「重启后实例去重」的原因：
+	// 既要补齐，又不能补出重复。
+	materializerCtx, stopMaterializer := context.WithCancel(context.Background())
+	defer stopMaterializer()
+	srv.StartRecurrenceLoop(materializerCtx)
+
 	httpServer := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           srv.Routes(),

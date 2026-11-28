@@ -92,6 +92,13 @@ type Store struct {
 	// task 反向依赖 attachment——attachment 里要查 tasks 表，
 	// 两个包互相 import 会成环。未设置时彻底删除照常工作，只是不清理文件。
 	onReclaim func(storageKeys []string)
+
+	// startGuard 在任务开工前调用，返回错误则拒绝开工。
+	//
+	// 依赖包的 EnsureStartable 挂在这里：task 不 import dependency，
+	// 保持两个领域包互不相识，接线放在 main。未设置时开工不做任何检查，
+	// 这样单独使用 task 包的调用方（测试、导入工具）不必先搭一套依赖图。
+	startGuard func(taskID string) error
 }
 
 // Pools 是任务包对连接池的最小依赖。
@@ -107,6 +114,9 @@ func NewStore(pools Pools) *Store { return &Store{pools: pools} }
 //
 // 由 main 在构造完两个 Store 之后接线，代替包级依赖。
 func (s *Store) SetReclaimHook(fn func(storageKeys []string)) { s.onReclaim = fn }
+
+// SetStartGuard 注册开工前的守卫，通常是依赖包的前置校验。
+func (s *Store) SetStartGuard(fn func(taskID string) error) { s.startGuard = fn }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
@@ -415,6 +425,31 @@ func (s *Store) Cancel(id string) (Task, error) {
 	return s.transition(id, StatusCanceled)
 }
 
+// Start 把任务标记为进行中。
+//
+// 这是四条合法状态边里唯一需要外部条件的：开工前必须确认前置任务
+// 都已完成。校验放在依赖包，通过 startGuard 回调接入——task 不认识
+// dependency，也不该认识。
+//
+// 已在进行中时幂等返回；已完成的可以直接重开为进行中（先做完又
+// 发现有后续工作，比要求用户先 reopen 再 start 少一次操作）。
+func (s *Store) Start(id string) (Task, error) {
+	if s.startGuard != nil {
+		// 先查状态再判依赖：已经完成的任务重新打开时，前置的状态
+		// 跟这次操作无关，此时拦下来只会让人困惑。
+		cur, err := s.Get(id)
+		if err != nil {
+			return Task{}, err
+		}
+		if cur.Status != StatusInProgress {
+			if err := s.startGuard(id); err != nil {
+				return Task{}, err
+			}
+		}
+	}
+	return s.transition(id, StatusInProgress)
+}
+
 // Reopen 清除完成或取消标记，回到待开始。
 func (s *Store) Reopen(id string) (Task, error) {
 	return s.transition(id, StatusNotStarted)
@@ -442,6 +477,23 @@ func (s *Store) transition(id string, to Status) (Task, error) {
 
 	ts := now()
 	switch to {
+	case StatusInProgress:
+		if cur.Status == StatusCompleted || cur.Status == StatusCanceled {
+			// 这两条边允许，但要清掉结束标记：一个「进行中」的任务
+			// 带着 completed_at 会让统计把同一份工作算两次。
+			if _, err := tx.Exec(
+				`UPDATE tasks SET status = 'in_progress', completed_at = NULL,
+				        completed_due_at = NULL, canceled_at = NULL,
+				        open_first = 1, version = version + 1, updated_at = ?
+				  WHERE id = ?`, ts, id); err != nil {
+				return Task{}, fmt.Errorf("开始任务: %w", err)
+			}
+		} else if _, err := tx.Exec(
+			`UPDATE tasks SET status = 'in_progress', open_first = 1,
+			        version = version + 1, updated_at = ?
+			  WHERE id = ?`, ts, id); err != nil {
+			return Task{}, fmt.Errorf("开始任务: %w", err)
+		}
 	case StatusCompleted:
 		if cur.Status == StatusCanceled {
 			return Task{}, apierr.New(apierr.TaskInvalidTransition, "已取消的任务需要先重新打开")
@@ -830,6 +882,115 @@ func (s *Store) List(f ListFilter) (ListResult, error) {
 		out.Items[i].Overdue = isOverdue(out.Items[i], nowTime)
 	}
 	return out, nil
+}
+
+// WindowQuery 是按时间区间取任务的入参，左闭右开。
+//
+// 与 List 的 FromDate/ToDate 不同：那两个按「截止点」筛，适合「这段时间
+// 到期的任务」；日历和甘特图要的是「这段时间里出现过的任务」，包括
+// 起止都在窗口外但跨过窗口的那些。两种语义不能共用一个参数。
+type WindowQuery struct {
+	// ProjectID 为空表示不限项目。
+	ProjectID  string
+	IncludeSub bool
+	From       time.Time
+	To         time.Time
+	Limit      int
+}
+
+// InWindow 返回与 [From, To) 有交集的任务。
+//
+// 三种排期情形分开处理，因为它们的比较列不同：
+//
+//   - 两端都有：区间重叠，start_sort < to AND end_sort > from；
+//   - 只有截止：落在那一格，end_sort > from AND end_sort <= to；
+//   - 只有开始：同样落在那一格，start_sort >= from AND start_sort < to。
+//
+// 只用 end_sort 一条区间条件会把「只有开始」的任务整批漏掉
+// ——在日历上它们本该显示在开始那一天。
+func (s *Store) InWindow(q WindowQuery) ([]Task, error) {
+	if !q.From.Before(q.To) {
+		return nil, apierr.New(apierr.InvalidArgument, "窗口的起点必须早于终点")
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+
+	fromSec := q.From.UTC().Unix()
+	toSec := q.To.UTC().Unix()
+
+	where := []string{
+		"t.deleted_at IS NULL",
+		`((t.start_sort IS NOT NULL AND t.end_sort IS NOT NULL
+		   AND t.start_sort < ? AND t.end_sort > ?)
+		  OR (t.start_sort IS NULL AND t.end_sort IS NOT NULL
+		      AND t.end_sort > ? AND t.end_sort <= ?)
+		  OR (t.start_sort IS NOT NULL AND t.end_sort IS NULL
+		      AND t.start_sort >= ? AND t.start_sort < ?))`,
+	}
+	args := []any{toSec, fromSec, fromSec, toSec, fromSec, toSec}
+
+	ids, err := s.projectScope(q.ProjectID, q.IncludeSub)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		where = append(where, "t.project_id IN ("+placeholders(len(ids))+")")
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+
+	whereSQL := strings.Join(where, " AND ")
+	orderBy := `ORDER BY COALESCE(t.start_sort, t.end_sort) ASC, t.id ASC`
+
+	q2 := `SELECT t.id, t.project_id, t.parent_id, t.title, t.body, t.status, t.priority,
+	              t.start_kind, t.start_date, t.start_at, t.start_tz,
+	              t.end_kind, t.end_date, t.end_at, t.end_tz,
+	              t.completed_at, t.completed_due_at, t.canceled_at, t.estimate_minutes,
+	              t.version, t.created_at, t.updated_at,
+	              COALESCE(t.start_sort, t.end_sort) AS sort_key
+	         FROM tasks t
+	        WHERE ` + whereSQL + ` ` + orderBy + ` LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.pools.Read().Query(q2, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询窗口任务: %w", err)
+	}
+	defer rows.Close()
+
+	items, _, err := scanTasks(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.attachLabels(items); err != nil {
+		return nil, err
+	}
+	nowTime := time.Now()
+	for i := range items {
+		items[i].Overdue = isOverdue(items[i], nowTime)
+	}
+	return items, nil
+}
+
+// projectScope 返回要筛的项目 id 列表。空表示不过滤。
+func (s *Store) projectScope(projectID string, includeSub bool) ([]string, error) {
+	if projectID == "" {
+		return nil, nil
+	}
+	if !includeSub {
+		return []string{projectID}, nil
+	}
+	ids, err := s.descendantProjects(projectID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{projectID}, ids...), nil
 }
 
 // attachLabels 为一批任务填充标签。用一条 JOIN 查询代替逐条读取。
