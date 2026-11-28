@@ -15,6 +15,7 @@
 #   ./build.sh windows        # 交叉编译 Windows x64
 #   ./build.sh all            # 三个平台全构建
 #   ./build.sh host --skip-frontend   # 复用现有 dist（仅供调试构建流程）
+#   ./build.sh windows --package      # 额外产出可直接分发的发行压缩包
 #
 # 环境变量：
 #   VERSION / COMMIT   覆盖版本与提交号（默认从 git 推导）
@@ -54,15 +55,17 @@ die()  { printf '\n%s错误: %s%s\n\n' "$C_ERR" "$*" "$C_OFF" >&2; exit 1; }
 # ---------- 参数解析 ----------
 TARGETS=()
 SKIP_FRONTEND=0
+PACKAGE=0
 for arg in "$@"; do
   case "$arg" in
     host|windows|linux) TARGETS+=("$arg") ;;
     all) TARGETS=(host windows linux) ;;
     --skip-frontend) SKIP_FRONTEND=1 ;;
+    --package) PACKAGE=1 ;;
     -h|--help)
-      sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
-    *) die "未知参数：$arg（可用：host / windows / linux / all / --skip-frontend）" ;;
+    *) die "未知参数：$arg（可用：host / windows / linux / all / --skip-frontend / --package）" ;;
   esac
 done
 [ ${#TARGETS[@]} -eq 0 ] && TARGETS=(host)
@@ -216,6 +219,69 @@ step "完成"
 for OUT in "${BUILT[@]}"; do
   info "$(pwd)/$OUT"
 done
+
+# ---------- 发行包 ----------
+# 只在显式要求时做。日常开发要的是 bin/ 下那个能直接跑的二进制，
+# 每次构建都压一遍 26MB 的包纯属浪费时间。
+#
+# 打包内容不在这里罗列，统一走 scripts/stage-dist.sh：CI 用的是同一个脚本，
+# 两边各写一份清单必然漂移，而且漂移之后「本地能跑、线上包缺文件」这种
+# 问题在本地永远复现不出来。
+if [ "$PACKAGE" -eq 1 ]; then
+  step "生成发行包"
+  mkdir -p dist
+
+  # 版本号里的脏标记（-dirty）和 describe 前缀不能进文件名：
+  # 下载方看到 todolistcloud-v1.0.0-3-g8b65533-dirty.zip 只会困惑。
+  PKG_VER="$VERSION"
+  case "$PKG_VER" in
+    v[0-9]*) : ;;
+    *) PKG_VER="v${PKG_VER}" ;;
+  esac
+
+  for i in "${!BUILT[@]}"; do
+    OUT="${BUILT[$i]}"
+    T="${TARGETS[$i]}"
+    OS="$(goos_for "$T")"
+    STAGE="dist/.stage-$T"
+    bash scripts/stage-dist.sh "$STAGE" "$OUT" "$OS" || die "暂存发行内容失败（$T）"
+
+    if [ "$OS" = "windows" ]; then
+      PKG="dist/todolistcloud-${PKG_VER}-windows-amd64.zip"
+      python3 - "$STAGE" "$PKG" <<'PY' || die "打 zip 失败"
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+    for name in sorted(os.listdir(src)):
+        p = os.path.join(src, name)
+        if os.path.isfile(p):
+            z.write(p, name)
+PY
+    else
+      PKG="dist/todolistcloud-${PKG_VER}-linux-amd64.tar.gz"
+      tar -czf "$PKG" -C "$STAGE" . || die "打 tar.gz 失败"
+    fi
+
+    rm -rf "$STAGE"
+    info "$PKG  ($(ls -lh "$PKG" | awk '{print $5}'))"
+  done
+
+  # 打完立刻核对内容。缺文件不会让上面任何一步失败，
+  # 只会让下载方解压后发现问题——那时已经晚了。
+  #
+  # 包列表必须显式收集，不能直接写 dist/*.zip dist/*.tar.gz：
+  # 只产出一个平台时，另一个 glob 匹配不到任何东西，会被 bash 原样
+  # 传成字面量 "dist/*.tar.gz"，核对脚本于是报「文件不存在」并以非零
+  # 退出——把一个成功的构建判成失败。（而且这条错误只在单平台打包时
+  # 出现，两个平台都打的时候一切正常，很容易被当成偶发。）
+  PACKAGES=()
+  for p in dist/*.zip dist/*.tar.gz; do
+    [ -f "$p" ] && PACKAGES+=("$p")
+  done
+  [ ${#PACKAGES[@]} -gt 0 ] || die "没有生成任何发行包"
+  python3 scripts/check-dist-package.py "${PACKAGES[@]}" \
+    || die "发行包内容核对未通过"
+fi
 
 # 下一步提示只对本机可执行的产物有意义：把 linux 产物拷到 Windows 上
 # 告诉用户去 init-user 是错的。

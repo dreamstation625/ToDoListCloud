@@ -302,6 +302,7 @@ func (s *Store) Summary(from, to string) (Summary, error) {
 
 	return out, nil
 }
+
 // Bucket 是趋势里的一个点。
 type Bucket struct {
 	// Date 是桶的起始本地日期（YYYY-MM-DD）。按周聚合时是那周的周一。

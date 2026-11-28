@@ -3,6 +3,7 @@ package server_test
 import (
 	"archive/zip"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -339,14 +340,39 @@ func TestRestoreOverwritesAndRevokesSessions(t *testing.T) {
 		t.Fatalf("确认恢复失败 %d: %s", resp.StatusCode, raw)
 	}
 	var done struct {
-		Restored       bool `json:"restored"`
-		RequiresReauth bool `json:"requiresReauth"`
+		Restored           bool   `json:"restored"`
+		RequiresReauth     bool   `json:"requiresReauth"`
+		PreRestoreSnapshot string `json:"preRestoreSnapshot"`
 	}
 	if err := json.Unmarshal(raw, &done); err != nil {
 		t.Fatal(err)
 	}
 	if !done.Restored || !done.RequiresReauth {
 		t.Fatalf("恢复结果 = %+v", done)
+	}
+
+	// 响应里报告的那份「恢复前快照」必须真的在磁盘上。
+	//
+	// 这条断言看着琐碎，但它挡的是一类后果很重的缺陷：快照生成在旧数据根
+	// 里，而切换成功后整个旧数据根会被删掉。于是接口欢快地报告了一个
+	// 「已为你保留快照」的路径，文件却不存在——恢复本身成功、数据也对，
+	// 所有别的断言都绿，只有那份「万一要回退」的保险静默消失了。
+	// 等到真的需要回退时才会发现，而那时已经没有第二次机会。
+	if done.PreRestoreSnapshot == "" {
+		t.Fatal("响应里没有 preRestoreSnapshot，用户无从知道该用哪份快照回退")
+	}
+	if st, err := os.Stat(done.PreRestoreSnapshot); err != nil {
+		t.Fatalf("响应宣告的快照不存在：%s (%v)", done.PreRestoreSnapshot, err)
+	} else if st.Size() == 0 {
+		t.Fatalf("快照是空文件：%s", done.PreRestoreSnapshot)
+	}
+	// 不仅要存在，还要落在**新**数据根里：旧数据根马上就没了。
+	if !strings.HasPrefix(done.PreRestoreSnapshot, ls.cfg.DataDir) {
+		t.Fatalf("快照不在新数据根内：%s（数据根 %s）", done.PreRestoreSnapshot, ls.cfg.DataDir)
+	}
+	// 并且是一份能打开的数据库，不是被截断的半个文件。
+	if !snapshotIsHealthy(t, done.PreRestoreSnapshot) {
+		t.Fatalf("快照不是可用的数据库：%s", done.PreRestoreSnapshot)
 	}
 
 	// 数据确实换回来了：只剩备份时的那一条。
@@ -375,6 +401,24 @@ func TestRestoreOverwritesAndRevokesSessions(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("恢复后旧会话仍可用，返回 %d", resp.StatusCode)
 	}
+}
+
+// snapshotIsHealthy 用一个只读连接打开快照并跑一次 integrity_check。
+//
+// 只判 os.Stat 不够：一份被截断的 SQLite 文件大小照样大于 0，
+// 而它会让人以为「能回退」。真正要证明的是它还是个能读的库。
+func snapshotIsHealthy(t *testing.T, path string) bool {
+	t.Helper()
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	var res string
+	if err := conn.QueryRow(`PRAGMA integrity_check`).Scan(&res); err != nil {
+		return false
+	}
+	return res == "ok"
 }
 
 // TestRestoreKeepsDataWhenPackageIsUseless 覆盖「恢复失败保留原数据」。

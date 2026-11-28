@@ -89,6 +89,16 @@ jobs:
       - name: 静态检查
         run: go vet ./...
 
+      # 配置示例与代码里实际读取的环境变量必须一一对应。
+      #
+      # 这一项挂在 CI 上而不是靠人记：配置项名字写错**不会报错**，
+      # 程序读 TODOLIST_TIMEZONE，示例里写成 TODOLIST_TIME_ZONE 或者
+      # 少一个下划线，照着示例配完那一项就静默不生效。使用者的现象是
+      # 「我明明设了时区怎么还是北京时间」，而日志里不会有任何线索——
+      # 程序从来没问过那个名字。
+      - name: 校验配置示例未漂移
+        run: python3 scripts/check-config-example.py
+
       - name: 单元与集成测试
         run: go test ./... -count=1
 

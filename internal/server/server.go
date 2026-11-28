@@ -32,9 +32,9 @@ import (
 
 // Server 汇聚 HTTP 层依赖。
 type Server struct {
-	cfg         config.Config
-	pools       *db.Pools
-	log         *slog.Logger
+	cfg   config.Config
+	pools *db.Pools
+	log   *slog.Logger
 	// logCloser 是日志文件的句柄（轮转写入器）。
 	//
 	// 必须持有它：恢复时的数据根切换要靠两次目录 rename 完成，而
@@ -45,8 +45,8 @@ type Server struct {
 	// 关闭后由 reinitComponents 按新数据根重新打开。
 	logCloser io.Closer
 	// logOpener 按新数据根重建 logger；由 cmd 注入，见 SetLogCloser。
-	logOpener func(dataDir string) (*slog.Logger, io.Closer, error)
-	auth      *auth.Service
+	logOpener   func(dataDir string) (*slog.Logger, io.Closer, error)
+	auth        *auth.Service
 	projects    *project.Store
 	tasks       *task.Store
 	views       *view.Store

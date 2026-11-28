@@ -3,6 +3,9 @@ package server
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,7 +88,10 @@ type pivotResult struct {
 	RolledBack bool
 	// PreviousRoot 是切换前的数据根（回滚后仍然是它）。
 	PreviousRoot string
-	// BackupRoot 是恢复前快照所在的天目录，排查时用得到。
+	// SnapshotRoot 是恢复前快照的**实际可用路径**，排查时用得到。
+	//
+	// 它必须指回新数据根里的位置，不能是生成时的那个路径——原因见
+	// relocatePreRestoreSnapshot。
 	SnapshotRoot string
 }
 
@@ -183,10 +189,81 @@ func (s *Server) switchDataRoot(prepared string) (pivotResult, error) {
 	// 成功。把旧目录删掉——留着会占满磁盘，而它已经没有任何用途：
 	// 真需要回退时用户应该用恢复前快照，而不是一个被换下来的目录
 	// （后者里面还有旧的 WAL 和 -shm，直接拿来用并不安全）。
+	//
+	// 但**删之前必须先把恢复前快照挪出来**：它写在旧数据根的
+	// backups/snapshots 下，而这一行会把整个旧数据根删掉。
+	// 不挪的话，快照生成成功、响应里给出了路径、文件却已经不存在——
+	// 用户以为「还能回退」，实际唯一的退路刚被自己回收了。
+	// 详见 relocatePreRestoreSnapshot。
+	//
+	// 注意源路径要**重算**：snapshotRoot 是切换前记下的，那时数据根还叫
+	// oldRoot；第一次 rename 之后整个目录已经变成 aside，原路径失效。
+	// 直接拿旧路径去 Stat 会得到 "cannot find the path specified"，
+	// 而这句错误看起来像「快照本来就没生成」，很容易被误判成另一个问题。
+	if res.SnapshotRoot != "" {
+		src := res.SnapshotRoot
+		if rel, err := filepath.Rel(oldRoot, src); err == nil && !strings.HasPrefix(rel, "..") {
+			src = filepath.Join(aside, rel)
+		}
+		if newPath, err := s.relocatePreRestoreSnapshot(src, oldRoot); err != nil {
+			s.logWithFallback("Warn", "恢复前快照未能迁到新数据根，将随旧目录一起删除", err)
+			res.SnapshotRoot = ""
+		} else {
+			res.SnapshotRoot = newPath
+		}
+	}
+
 	if err := removeDirAll(aside); err != nil {
 		s.log.Warn("清理旧数据目录失败，可手动删除", "path", aside, "error", err)
 	}
 	return res, nil
+}
+
+// relocatePreRestoreSnapshot 把恢复前生成的快照从旧数据根搬到新数据根。
+//
+// 为什么需要这一步：快照在切换**之前**生成，路径是
+// `<旧数据根>/backups/snapshots/pre-restore-*.sqlite`；切换成功后
+// 整个旧数据根会被 removeDirAll 删掉，快照跟着消失。
+// 结果是「接口报告了一份恢复前快照，文件却不存在」。
+//
+// 这类缺陷不会让任何测试变红：恢复本身成功、数据也对，只是那一份
+// 「万一要回退」的保险静默消失了。只有在真的需要回退时才会发现，
+// 而那时候已经没有第二次机会。
+//
+// 用复制而不是 rename：两者跨卷时 rename 会失败（Windows 是
+// ERROR_NOT_SAME_DEVICE，Linux 是 EXDEV）。新数据根与旧数据根虽然
+// 通常同卷，但恢复的目标目录是用户上传解压出来的，没有理由假定同卷。
+// 快照是单文件、体积可控，复制的代价远小于「迁移失败导致快照丢失」。
+func (s *Server) relocatePreRestoreSnapshot(src, newRoot string) (string, error) {
+	info, err := os.Stat(src)
+	if err != nil {
+		return "", fmt.Errorf("读取快照 %s: %w", src, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("快照 %s 不是普通文件", src)
+	}
+
+	// 落到新数据根的**迁移快照目录**，与 pre-migrate-*.sqlite 放在一起。
+	// 两者都是「升级/恢复前自动留下的退路」，运维只需要看一个目录。
+	dir := filepath.Join(newRoot, "snapshots")
+	if err := mkdirAll(dir); err != nil {
+		return "", err
+	}
+
+	dst := filepath.Join(dir, filepath.Base(src))
+	if err := copyOne(src, dst, info.Mode().Perm()); err != nil {
+		return "", fmt.Errorf("复制快照到 %s: %w", dst, err)
+	}
+
+	// 复制完校验一次大小。写满磁盘时 copyOne 可能返回成功但文件被截断，
+	// 而一份被截断的 SQLite 比没有更糟：它会让人以为能回退。
+	if di, derr := os.Stat(dst); derr != nil {
+		return "", fmt.Errorf("核对快照副本: %w", derr)
+	} else if di.Size() != info.Size() {
+		_ = removeFile(dst)
+		return "", fmt.Errorf("快照大小不符（%d ≠ %d），已放弃这份副本", di.Size(), info.Size())
+	}
+	return dst, nil
 }
 
 // rollback 把新数据换出去、旧数据换回来。
@@ -219,8 +296,15 @@ func (s *Server) rollback(aside, current string, res pivotResult, cause error) (
 
 // preRestoreSnapshot 在当前数据根里取一份恢复前快照。
 //
-// 放在 <dataRoot>/backups/snapshots 下：它和备份包一样属于「用户
-// 可找回的数据」，放在同一个可配置路径里，运维只需要管一个目录。
+// 为什么先写在 <dataRoot>/backups/snapshots 而不是直接写进最终位置：
+// 这一步发生在切换**之前**，此刻新数据根还不存在（它还是解压出来的
+// 隔离目录），能写的只有旧数据根。所以这里落在一个「稍后一定会被删掉」
+// 的位置，由 relocatePreRestoreSnapshot 在切换成功后搬到新数据根的
+// snapshots/ 目录。
+//
+// 写进 backups/ 下而不是 snapshots/ 下，是因为它此刻属于「即将被回收的
+// 旧数据根」，而 backups/ 本来就是这个目录里唯一允许被回收的运行时产物
+// 聚集地；放进 snapshots/ 会让人误以为它已经安全落地。
 func (s *Server) preRestoreSnapshot() (string, error) {
 	dir := s.cfg.BackupDir() + "/snapshots"
 	if err := mkdirAll(dir); err != nil {

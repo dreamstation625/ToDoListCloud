@@ -119,26 +119,44 @@ jobs:
               -X main.builtAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -o "dist/${{ matrix.binary }}" ./cmd/todolistcloud
 
-      # 打包成 zip / tar.gz，让下载方拿到即可运行，不必关心可执行位。
+      # 打包。内容清单由 scripts/stage-dist.sh 决定，不在这里罗列文件名——
+      # 上一版就是在这里只写了二进制，于是配置示例、OpenAPI、README、LICENSE
+      # 全都没进包，而整条流水线一片绿。要加文件请去改那个脚本。
       - name: 打包
         env:
           VERSION: ${{ github.ref_name }}
+          PLATFORM: ${{ matrix.target }}
         run: |
           mkdir -p out
-          if [ "${{ matrix.target }}" = "windows" ]; then
+          # 包内二进制统一叫 todolistcloud（Windows 加 .exe），不带版本号与
+          # 平台后缀，解压后直接 ./todolistcloud serve。
+          bash scripts/stage-dist.sh stage "dist/${{ matrix.binary }}" "$PLATFORM"
+
+          if [ "$PLATFORM" = "windows" ]; then
             # 用 python 的 zipfile 打 zip，避免额外安装 zip 工具。
-            python3 - "${{ matrix.binary }}" \
-              "out/todolistcloud-${VERSION}-windows-amd64.zip" <<'PY'
-          import sys, zipfile
+            # 注意 -j 语义：只取文件名、不保留路径，让内容平铺在压缩包根目录。
+            python3 - "stage" "out/todolistcloud-${VERSION}-windows-amd64.zip" <<'PY'
+          import os, sys, zipfile
+
           src, dst = sys.argv[1], sys.argv[2]
           with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-              z.write(f"dist/{src}", src)
+              for name in sorted(os.listdir(src)):
+                  p = os.path.join(src, name)
+                  if not os.path.isfile(p):
+                      continue
+                  # 显式给定 arcname：不同平台的 zipfile 对目录前缀处理不一致，
+                  # 依赖它推断会出现 "stage/todolistcloud.exe" 这种包内路径。
+                  z.write(p, name)
           PY
           else
-            tar -czf "out/todolistcloud-${VERSION}-linux-amd64.tar.gz" \
-              -C dist "${{ matrix.binary }}"
+            tar -czf "out/todolistcloud-${VERSION}-linux-amd64.tar.gz" -C stage .
           fi
           ls -lh out
+
+      # 反向核对：包里的东西必须和清单对得上。
+      # 少了文件不会有任何报错，只会让下载方解压后发现缺东西。
+      - name: 核对包内容
+        run: python3 scripts/check-dist-package.py out/*
 
       - uses: actions/upload-artifact@v4
         with:
@@ -171,10 +189,25 @@ jobs:
           name: rel-package-linux
           path: out
 
+      # 从发行包里取出二进制交给 Dockerfile。
+      #
+      # 包内名字是 `todolistcloud`（不带版本号与平台后缀），而 Dockerfile 里
+      # COPY 的是 bin/todolistcloud-linux-amd64 —— 这里做一次改名，保持
+      # Dockerfile 不用跟着发行包命名变。**改名不能省**：包内名字一改，
+      # 旧写法 `tar -xzf ... -C bin` 解出来的是 bin/todolistcloud，
+      # 而下一行 chmod 针对的是 bin/todolistcloud-linux-amd64，
+      # chmod 会以「No such file」失败——好在它是显式报错；
+      # 但若当初把 chmod 写成 `|| true`，问题就会一路滑到 docker build
+      # 才以一句 "COPY failed" 暴露，看不出根因在打包环节。
+      #
+      # **只抽二进制，不要整包解开**：包里现在还带着 README/LICENSE/
+      # openapi 等文档，`tar -xzf ... -C bin` 会把它们一起倒进 bin/，
+      # 随后 .dockerignore 之外的这个目录就被 COPY 进镜像了。
       - name: 还原 Linux 二进制
         run: |
           mkdir -p bin
-          tar -xzf out/*-linux-amd64.tar.gz -C bin
+          tar -xzf out/*-linux-amd64.tar.gz -C bin ./todolistcloud
+          mv bin/todolistcloud bin/todolistcloud-linux-amd64
           chmod +x bin/todolistcloud-linux-amd64
           file bin/todolistcloud-linux-amd64
 
@@ -301,9 +334,16 @@ jobs:
             echo
             echo "| 文件 | 说明 |"
             echo "| --- | --- |"
-            echo "| \`todolistcloud-${tag}-windows-amd64.zip\` | Windows x64 单文件 |"
-            echo "| \`todolistcloud-${tag}-linux-amd64.tar.gz\` | Linux x64 单文件 |"
-            echo "| \`SHA256SUMS.txt\` | 校验值 |"
+            echo "| \`todolistcloud-${tag}-windows-amd64.zip\` | Windows x64 发行包 |"
+            echo "| \`todolistcloud-${tag}-linux-amd64.tar.gz\` | Linux x64 发行包 |"
+            echo "| \`SHA256SUMS.txt\` | 两个压缩包的校验值 |"
+            echo
+            echo "每个压缩包里都有：服务二进制（前端已嵌入，单文件即可运行）、"
+            echo "\`config.env.example\`（全部配置项与说明）、\`openapi.yaml\`（API 规范）、"
+            echo "\`README.md\`（部署与升级指引）、\`LICENSE\`。解压即可运行，无需安装运行时。"
+            echo
+            echo "> 升级前请先备份或确认已开启定时备份：新版启动时会自动迁移数据库结构，" 
+            echo "> 并在迁移前把快照写到 \`<数据目录>/snapshots/\`。回退时用那份快照即可。"
             echo
             echo "## Docker"
             echo

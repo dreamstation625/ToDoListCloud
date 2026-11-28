@@ -26,12 +26,12 @@ type stub struct {
 	views    []exporter.SavedViewRow
 }
 
-func (s stub) ExportTasks() ([]task.Task, error)               { return s.tasks, nil }
-func (s stub) ExportProjects() ([]exporter.ProjectRow, error)  { return s.projects, nil }
-func (s stub) ExportLabels() ([]exporter.LabelRow, error)      { return s.labels, nil }
-func (s stub) ExportEvents() ([]event.Event, error)            { return s.events, nil }
-func (s stub) ExportSeries() ([]exporter.SeriesRow, error)     { return s.series, nil }
-func (s stub) ExportWorkLogs() ([]exporter.WorkLogRow, error)  { return s.logs, nil }
+func (s stub) ExportTasks() ([]task.Task, error)              { return s.tasks, nil }
+func (s stub) ExportProjects() ([]exporter.ProjectRow, error) { return s.projects, nil }
+func (s stub) ExportLabels() ([]exporter.LabelRow, error)     { return s.labels, nil }
+func (s stub) ExportEvents() ([]event.Event, error)           { return s.events, nil }
+func (s stub) ExportSeries() ([]exporter.SeriesRow, error)    { return s.series, nil }
+func (s stub) ExportWorkLogs() ([]exporter.WorkLogRow, error) { return s.logs, nil }
 func (s stub) ExportAttachments() ([]exporter.AttachmentRow, error) {
 	return s.atts, nil
 }

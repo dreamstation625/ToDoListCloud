@@ -47,11 +47,11 @@ type Source interface {
 
 // ProjectRow 是导出用的项目行。
 type ProjectRow struct {
-	ID       string  `json:"id"`
-	ParentID *string `json:"parentId"`
-	Name     string  `json:"name"`
-	IsInbox  bool    `json:"isInbox"`
-	SortOrder int    `json:"sortOrder"`
+	ID        string  `json:"id"`
+	ParentID  *string `json:"parentId"`
+	Name      string  `json:"name"`
+	IsInbox   bool    `json:"isInbox"`
+	SortOrder int     `json:"sortOrder"`
 }
 
 // LabelRow 是标签行。
@@ -63,25 +63,25 @@ type LabelRow struct {
 
 // SeriesRow 是重复系列行。
 type SeriesRow struct {
-	ID           string `json:"id"`
-	ResourceType string `json:"resourceType"`
-	ResourceID   string `json:"resourceId"`
-	ProjectID    string `json:"projectId"`
-	Rule         any    `json:"rule"`
-	TimeZone     string `json:"timeZone"`
-	AnchorAt     string `json:"anchorAt"`
+	ID           string  `json:"id"`
+	ResourceType string  `json:"resourceType"`
+	ResourceID   string  `json:"resourceId"`
+	ProjectID    string  `json:"projectId"`
+	Rule         any     `json:"rule"`
+	TimeZone     string  `json:"timeZone"`
+	AnchorAt     string  `json:"anchorAt"`
 	UntilAt      *string `json:"untilAt"`
-	State        string `json:"state"`
-	AllDay       bool   `json:"allDay"`
+	State        string  `json:"state"`
+	AllDay       bool    `json:"allDay"`
 }
 
 // WorkLogRow 是工时行。
 type WorkLogRow struct {
-	ID       string `json:"id"`
-	TaskID   string `json:"taskId"`
-	LogDate  string `json:"logDate"`
-	Minutes  int    `json:"minutes"`
-	Note     string `json:"note"`
+	ID      string `json:"id"`
+	TaskID  string `json:"taskId"`
+	LogDate string `json:"logDate"`
+	Minutes int    `json:"minutes"`
+	Note    string `json:"note"`
 }
 
 // AttachmentRow 是附件元数据行。导出不含附件二进制内容——
