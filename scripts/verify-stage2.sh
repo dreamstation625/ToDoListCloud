@@ -4,8 +4,23 @@
 # 「项目汇总」「搜索与列表响应」四项。
 set -u
 
-BASE=http://127.0.0.1:18080
-JAR=/tmp/tdc-e2e/cookies.txt
+# BASE / WORK 都必须可被外部覆盖。
+#
+# 原先这两行是写死的（BASE=...:18080、JAR=/tmp/tdc-e2e/cookies.txt），
+# 单独跑时没问题——包装脚本刚好也用 18080 和 /tmp/tdc-e2e。但把它挂到
+# 一个「批量跑多阶段」的编排里就崩了：编排给每个阶段分配独立的 PORT 和
+# DATA，本脚本却仍然去连 18080、把 cookie 往 /tmp/tdc-e2e 里写。
+# 那个目录不存在 → curl 的 `-c` 写不进去 → **登录看似成功（第一个请求
+# 的 201 是真的），但之后每一个请求都不带 cookie**，于是整片断言变红，
+# 错误全是「请先登录」。
+#
+# 这种失败最误导人的地方在于：它看起来像认证功能坏了，实际是脚本找不到
+# 自己刚写的文件。所以这里改成从环境变量取，默认值保持原样，
+# 老的单独用法（`bash scripts/run-stage2-acceptance.sh`）行为不变。
+BASE=${BASE:-http://127.0.0.1:18080}
+WORK=${WORK:-/tmp/tdc-e2e}
+mkdir -p "$WORK"
+JAR="$WORK/cookies.txt"
 rm -f "$JAR"
 
 pass=0
@@ -18,11 +33,11 @@ section() { echo; echo "== $1 =="; }
 code() {
   local m=$1 p=$2 b=${3-}
   if [ -n "$b" ]; then
-    curl -s -o /tmp/tdc-e2e/last.json -w '%{http_code}' -b "$JAR" -c "$JAR" \
+    curl -s -o "$WORK/last.json" -w '%{http_code}' -b "$JAR" -c "$JAR" \
       -X "$m" -H 'Content-Type: application/json' \
       -H "X-CSRF-Token: $(csrf)" -d "$b" "$BASE$p"
   else
-    curl -s -o /tmp/tdc-e2e/last.json -w '%{http_code}' -b "$JAR" -c "$JAR" \
+    curl -s -o "$WORK/last.json" -w '%{http_code}' -b "$JAR" -c "$JAR" \
       -X "$m" -H "X-CSRF-Token: $(csrf)" "$BASE$p"
   fi
 }

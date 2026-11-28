@@ -43,7 +43,15 @@ fi
 echo "== 服务已就绪 =="
 echo
 
-bash "$(dirname "$0")/verify-stage2.sh"
+# 把实际使用的端口与数据目录一起传下去。
+#
+# 不传会怎样：verify-stage2.sh 有它自己的默认值（18080 / /tmp/tdc-e2e），
+# 而本脚本听的是 $PORT / $DATA。两者在默认情况下恰好一致，所以单独跑
+# 一直是对的；一旦有人（比如全量复测的编排）指定了别的 PORT/DATA，
+# 验收脚本就会连错端口、把 cookie 写进一个不存在的目录——登录那一条
+# 仍然是 201（那是真的），此后每条请求都不带 cookie，满屏「请先登录」。
+# 一句话：「默认值相同」不是「参数已传递」，这是个只在非默认场景才炸的坑。
+BASE="http://127.0.0.1:$PORT" WORK="$DATA" bash "$(dirname "$0")/verify-stage2.sh"
 rc=$?
 
 echo
