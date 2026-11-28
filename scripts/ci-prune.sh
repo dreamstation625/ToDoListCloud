@@ -125,35 +125,16 @@ printf '%s\n' "$out"
   echo
 } >> "$summary"
 
-# 权限探针：每次都跑，用来确认 delete 权限在 registry 侧真的生效。
+# ⛔ 这里曾经有一个「权限探针」：拿一个仍被标签引用的 digest 发 DELETE，
+# 期望返回 403 以证明 delete 权限已生效。
 #
-# 为什么无条件跑：Docker Hub 对**不存在**的 digest 执行 DELETE 也返回 202，
-# 所以「删成功」的计数完全不能证明权限——删一个假 digest 也会算成功。
-# 唯一可靠的信号是拿一个**仍被标签引用**的 digest 去删，看返回 403 还是 401。
-# 被引用的 manifest 删不掉，所以这个探针零风险；它同时也是唯一能区分
-# 「权限没通」与「东西本来就不存在」的手段。
-if [[ -n "$tags" ]]; then
-  protected_digest="$(printf '%s\n' "$tags" | head -n1 | cut -f2)"
-  echo "::notice::权限探针目标 digest=${protected_digest}"
-  if [[ -n "$protected_digest" ]]; then
-    probe_out="$(bash "$prune" probe "$repo" "$protected_digest" 2>&1)"
-    probe_code=$?
-    printf '%s\n' "$probe_out"
-    {
-      echo "**权限探针**（对仍被引用的 \`${protected_digest:0:19}…\` 发 DELETE，期望 403）"
-      echo
-      echo '```'
-      printf '%s\n' "$probe_out"
-      echo '```'
-      echo
-    } >> "$summary"
-    if [[ "$probe_code" -ne 0 ]]; then
-      echo "::error::权限探针未通过：$(printf '%s\n' "$probe_out" | tail -n1)"
-    else
-      echo "::notice::权限探针：$(printf '%s\n' "$probe_out" | tail -n1)"
-    fi
-  fi
-fi
+# 这个假设是**错的，而且造成了真实损失**：Docker Hub 并不保护被引用的
+# manifest，DELETE 直接返回 202 并把镜像删掉，连带把它上面的最新标签
+# （latest / v0.1.1）一起变成悬空、从标签列表里消失。
+#
+# 教训：任何「以为会被拒绝所以安全」的探测都是危险的。要验证凭据权限，
+# 只能用 read-only 的 check-scope（解 JWT 看 actions），绝不要对真实
+# 资源发起写操作来试探。这段保留说明，避免以后有人再想加回来。
 
 if [[ "$code" -ne 0 ]]; then
   first_line="$(printf '%s\n' "$out" | grep -m1 -E '错误|失败' || printf '%s\n' "$out" | head -n1)"

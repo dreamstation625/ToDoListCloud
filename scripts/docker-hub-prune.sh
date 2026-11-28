@@ -46,10 +46,7 @@
 #       这是给 CI 用的入口：可以一次传入多个候选，安全的会删、有标签的会跳过。
 #   scripts/docker-hub-prune.sh check-scope <repo>
 #       只读诊断：打印令牌对仓库实际获得的 actions，确认有没有 delete。
-#       不发起任何删除，用来排查「权限到底通没通」。
-#   scripts/docker-hub-prune.sh probe <repo> <仍被引用的 digest>
-#       无损探针：对仍被标签引用的 digest 发 DELETE，期望 403。
-#       403 = 权限生效且被引用保护，401 = 权限没通。删不掉任何东西。
+#       不发起任何删除，是验证权限的唯一安全手段。
 #
 # 环境变量：
 #   DOCKERHUB_USERNAME  Docker Hub 用户名（删除时需要）
@@ -280,51 +277,15 @@ PY
 )" "$repo"
 }
 
-# 只读探针：拿一个**仍被标签引用**的 digest 去发 DELETE，期望 403。
+# ⛔ 曾经有一个 probe 子命令：对「仍被标签引用」的 digest 发 DELETE，
+# 想用 403 证明 delete 权限已生效。**这个假设是错的，并造成了真实损失。**
 #
-# 这是权限验证的唯一无风险铁证：
-#   - 401 -> 令牌压根没拿到 delete 权限（授权没生效）
-#   - 403 -> 有权限，但该 digest 还被标签引用，registry 拒绝删除
-#            （说明授权链路通了，且**什么都没删掉**）
-#   - 202 -> 不该发生；该 digest 其实已悬空并被删掉了，需人工确认标签完整性。
+# Docker Hub 不保护被引用的 manifest：DELETE 直接返回 202 并删除镜像，
+# 该 digest 上的 latest / v0.1.1 标签随之悬空、从标签列表消失。
+# 也就是说「被引用」根本不会挡住删除，403 不会出现。
 #
-# ⚠️ 为什么不用「DELETE 一个不存在的 digest」来测：
-# Docker Hub 对**不存在**的 digest 也返回 202（实测确认）。也就是说
-# 「删一个假 digest 成功」既不能证明权限，也不能证明删除真的发生了。
-# 这同时也是 delete_digests 里 202 计数必须谨慎对待的原因。
-cmd_probe() {
-  local repo="${1:-}" digest="${2:-}"
-  [[ -n "$repo" && -n "$digest" ]] || die "用法: $0 probe <repo> <仍被引用的 digest>"
-  require_credentials
-
-  local token
-  token="$(registry_token "$repo")"
-  [[ -n "$token" ]] || die "registry token 为空"
-
-  local code
-  code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
-    -H "Authorization: Bearer ${token}" \
-    "${REGISTRY}/v2/${repo}/manifests/${digest}")" || code="000"
-
-  case "$code" in
-    403)
-      echo "探针通过：DELETE 返回 403，说明 delete 权限已生效且该 digest 仍被引用（未删除任何内容）"
-      return 0
-      ;;
-    401)
-      printf '探针失败：DELETE 返回 401，令牌仍未获得 delete 权限。\n' >&2
-      return 2
-      ;;
-    202)
-      printf '注意：DELETE 返回 202，该 digest 其实已悬空并被删除。请人工确认标签是否完整。\n' >&2
-      return 0
-      ;;
-    *)
-      printf '探针异常：DELETE 返回 HTTP %s，无法判定权限状态。\n' "$code" >&2
-      return 2
-      ;;
-  esac
-}
+# 结论：验证凭据权限只能走 check-scope（只读解 JWT 看 actions），
+# **永远不要对真实资源发起写操作来试探权限**。此处刻意不再实现 probe。
 
 # 删除一批 digest。返回 0 表示没有真实失败（跳过也算成功）。
 delete_digests() {
@@ -473,10 +434,6 @@ main() {
     check-scope)
       [[ $# -eq 1 ]] || die "用法: $0 check-scope <repo>"
       cmd_check_scope "$@"
-      ;;
-    probe)
-      [[ $# -eq 2 ]] || die "用法: $0 probe <repo> <仍被引用的 digest>"
-      cmd_probe "$@"
       ;;
     *)
       die "未知子命令: $cmd"
