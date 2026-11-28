@@ -206,6 +206,24 @@ delete_digests() {
   shift
   [[ $# -gt 0 ]] || return 0
 
+  # 先做格式校验再动手。从网页抄 digest 很容易多抄或漏抄一位，
+  # registry 对长度不对的 digest 会返回 4xx，而脚本只能把它当成
+  # 「删除失败」让流程变红——那种红是噪音，会掩盖真正的权限问题。
+  # 这里直接拒绝非法格式，并明确告诉调用方跳过原因。
+  local valid=() cand
+  for cand in "$@"; do
+    [[ -n "$cand" ]] || continue
+    if [[ "$cand" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      valid+=("$cand")
+    else
+      printf '跳过 %s：不是合法的 sha256 digest（应为 sha256: 加 64 位小写十六进制）\n' "$cand" >&2
+    fi
+  done
+  if [[ ${#valid[@]} -eq 0 ]]; then
+    echo "没有格式合法的 digest，未发起删除"
+    return 0
+  fi
+
   require_credentials
 
   local token
@@ -213,8 +231,7 @@ delete_digests() {
   [[ -n "$token" ]] || die "registry token 为空"
 
   local digest code failed=0 deleted=0 skipped=0
-  for digest in "$@"; do
-    [[ -n "$digest" ]] || continue
+  for digest in "${valid[@]}"; do
     code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
       -H "Authorization: Bearer ${token}" \
       "${REGISTRY}/v2/${repo}/manifests/${digest}")" || code="000"
