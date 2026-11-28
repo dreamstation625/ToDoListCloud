@@ -11,9 +11,11 @@
 import { computed } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useRemindersStore } from '@/stores/reminders'
 
 const auth = useAuthStore()
 const router = useRouter()
+const reminders = useRemindersStore()
 
 const nav = [
   { name: 'my-day', label: '我的一天', to: '/', icon: 'sun' },
@@ -103,6 +105,22 @@ async function signOut() {
       </nav>
 
       <div class="foot">
+        <!--
+          通知入口放在「设置」之上、账户卡之下，是刻意的位置：
+          它不是导航目的地（没有独立的页面），而是一个随时会冒出红点的
+          收件口。放在主导航里会让它看起来像第五个视图。
+        -->
+        <RouterLink class="nav-item quiet bell" to="/notifications" active-class="active">
+          <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <path d="M4.2 6.6a3.8 3.8 0 0 1 7.6 0c0 2.4.5 3.6 1.1 4.4.3.4 0 1-.5 1H3.6c-.5 0-.8-.6-.5-1 .6-.8 1.1-2 1.1-4.4z" />
+            <path d="M6.5 13.2a1.6 1.6 0 0 0 3 0" />
+          </svg>
+          <span class="nav-text">通知</span>
+          <!-- 红点只在有未读时出现，且显示具体条数到 9 为止：
+               「99+」会让人以为系统出错了。 -->
+          <span v-if="reminders.unread" class="badge">{{ reminders.unread > 9 ? '9+' : reminders.unread }}</span>
+        </RouterLink>
+
         <RouterLink class="nav-item quiet" to="/settings" active-class="active">
           <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
             <path d="M2.2 5.5h11.6M2.2 10.5h11.6" />

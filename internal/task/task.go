@@ -99,6 +99,35 @@ type Store struct {
 	// 保持两个领域包互不相识，接线放在 main。未设置时开工不做任何检查，
 	// 这样单独使用 task 包的调用方（测试、导入工具）不必先搭一套依赖图。
 	startGuard func(taskID string) error
+
+	// reminders 在任务的排期或状态变化后，于**同一个事务内**重排或作废
+	// 该任务的提醒作业。nil 表示没有装提醒功能。
+	//
+	// 为什么必须同事务（开发文档 3.3 的硬要求）：改期提交后、重排作业前
+	// 存在一个窗口，调度器可能在这期间按旧时刻把提醒发出去；旧作业一旦
+	// 发出，按新时刻本该发的那条还会被去重键挡住，结果两条都丢。
+	//
+	// 用回调而不是让 task 直接 import reminder：reminder 需要读 tasks 表
+	// 来还原 Resource，两个包互相 import 会成环。回调的入参是任务快照，
+	// 由 task 自己投影，不需要 reminder 反过来查库。
+	reminders func(tx *sql.Tx, t Task, closed bool) (int, error)
+}
+
+// SetReminderHook 接线提醒重排。
+//
+// closed 为真表示任务刚进入终态（完成、取消、删除），提醒应当全部作废。
+func (s *Store) SetReminderHook(fn func(tx *sql.Tx, t Task, closed bool) (int, error)) {
+	s.reminders = fn
+}
+
+// syncReminders 在事务内同步提醒作业。返回被作废的条数，仅用于日志。
+//
+// 未接线时是空操作：task 包单独使用时（测试、导入）不该被迫先装一套提醒。
+func (s *Store) syncReminders(tx *sql.Tx, t Task, closed bool) (int, error) {
+	if s.reminders == nil {
+		return 0, nil
+	}
+	return s.reminders(tx, t, closed)
 }
 
 // Pools 是任务包对连接池的最小依赖。
@@ -227,6 +256,21 @@ func (s *Store) Create(in CreateInput) (Task, error) {
 	if err := indexTask(tx, id, title, in.Body); err != nil {
 		return Task{}, err
 	}
+
+	// 新任务可能已经带着排期，而提醒规则可以在任务之前就存在
+	// （先建任务后设提醒是常见顺序，反过来也有：从模板复制任务时
+	// 先把提醒抄过来）。在同一事务里对齐一次，保证「任务一出现，
+	// 它的提醒就已经在队列里」。
+	//
+	// 用 Get 之前的中间态投影：这里只需要排期字段，标题已经在 in.Title 里。
+	fresh, err := s.getWith(tx, id, false)
+	if err != nil {
+		return Task{}, err
+	}
+	if _, err := s.syncReminders(tx, fresh, false); err != nil {
+		return Task{}, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Task{}, fmt.Errorf("提交事务: %w", err)
 	}
@@ -408,10 +452,49 @@ func (s *Store) Update(in UpdateInput) (Task, error) {
 	if err := indexTask(tx, cur.ID, title, body); err != nil {
 		return Task{}, err
 	}
+
+	// 改期在这里生效，提醒必须同步重排——同一个事务内。
+	//
+	// 只在排期真的变了时才重排：改个标题也重排一遍看着无害，实际会让
+	// 作业的 updated_at 被打动、进而干扰「sending 超时回收」的判定
+	// （正在发的作业被误判成僵死、退回 pending 再发一次）。
+	//
+	// 但标题变了必须刷新 payload：通知正文是在入队时快照的，
+	// 不然用户会收到一条写着旧标题的提醒。
+	planChanged := !samePlan(cur.PlannedStart, start) || !samePlan(cur.PlannedEnd, end)
+	titleChanged := cur.Title != title
+	closed := isClosedStatus(cur.Status)
+	if planChanged || titleChanged {
+		after, err := s.getWith(tx, cur.ID, false)
+		if err != nil {
+			return Task{}, err
+		}
+		if _, err := s.syncReminders(tx, after, closed); err != nil {
+			return Task{}, err
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Task{}, fmt.Errorf("提交事务: %w", err)
 	}
 	return s.Get(cur.ID)
+}
+
+// samePlan 判断两个计划值是否等价。两边都为 nil 也算相同。
+func samePlan(a, b *plan.Value) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Kind == b.Kind && a.Date == b.Date &&
+		a.At == b.At && a.TZ == b.TZ
+}
+
+// isClosedStatus 判断任务是否已进入「不该再有提醒」的终态。
+//
+// canceled 也算：需求只要求「完成或取消后停止催办」，但普通提醒同样
+// 没有理由在一个用户主动放弃的任务上响。
+func isClosedStatus(s Status) bool {
+	return s == StatusCompleted || s == StatusCanceled
 }
 
 // Complete 把任务标记为已完成，写入完成时刻与当时的截止快照。
@@ -531,6 +614,21 @@ func (s *Store) transition(id string, to Status) (Task, error) {
 			return Task{}, fmt.Errorf("重新打开: %w", err)
 		}
 	}
+
+	// 状态变了，提醒跟着变：
+	//   - 完成或取消 → 作废全部待发作业。这正是「完成、取消后停止催办」
+	//     以及「完成了还收到即将到期提醒」那道防线。
+	//   - 重新打开 → 按当前排期重排。不重排的话，重开后的任务永远
+	//     收不到提醒，因为它的作业在上次完成时被作废了。
+	closed := to == StatusCompleted || to == StatusCanceled
+	after, err := s.getWith(tx, id, false)
+	if err != nil {
+		return Task{}, err
+	}
+	if _, err := s.syncReminders(tx, after, closed); err != nil {
+		return Task{}, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Task{}, fmt.Errorf("提交事务: %w", err)
 	}
@@ -573,7 +671,55 @@ func (s *Store) Delete(id string, version int) error {
 		`DELETE FROM task_fts WHERE rowid = (SELECT rowid FROM tasks WHERE id = ?)`, id); err != nil {
 		return fmt.Errorf("移出搜索索引: %w", err)
 	}
+
+	// 进回收站的任务不该再响。父任务与子任务一起作废——否则删掉父任务后，
+	// 子任务的提醒会在一个已经看不见的层级上继续触发。
+	//
+	// 软删除用 closed=true 而不是重排：任务此刻不在界面上了，重排出来的
+	// 作业只会在它被恢复前白占队列。恢复时 Restore 会重新对齐。
+	if err := s.cancelRemindersForTree(tx, id); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// cancelRemindersForTree 作废一条任务及其一级子任务的提醒作业。
+func (s *Store) cancelRemindersForTree(tx *sql.Tx, id string) error {
+	if s.reminders == nil {
+		return nil
+	}
+	self, err := s.getWith(tx, id, true)
+	if err != nil {
+		return err
+	}
+	if _, err := s.syncReminders(tx, self, true); err != nil {
+		return err
+	}
+	rows, err := tx.Query(
+		`SELECT id FROM tasks WHERE parent_id = ? AND deleted_at IS NOT NULL`, id)
+	if err != nil {
+		return fmt.Errorf("查询子任务: %w", err)
+	}
+	var kids []string
+	for rows.Next() {
+		var kid string
+		if err := rows.Scan(&kid); err != nil {
+			rows.Close()
+			return fmt.Errorf("读取子任务: %w", err)
+		}
+		kids = append(kids, kid)
+	}
+	rows.Close()
+	for _, kid := range kids {
+		child, err := s.getWith(tx, kid, true)
+		if err != nil {
+			return err
+		}
+		if _, err := s.syncReminders(tx, child, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Restore 从回收站恢复任务，并一并恢复由它级联删除的子任务。
@@ -651,6 +797,19 @@ func (s *Store) Restore(id string) (Task, error) {
 	if err := indexTask(tx, id, title, body); err != nil {
 		return Task{}, err
 	}
+
+	// 恢复后重新对齐提醒：删除时作业被全部作废，不重排的话，恢复回来的
+	// 任务永远不会再响——而用户的操作是「撤销删除」，预期是原样回来。
+	// 已经过期的触发时刻由 Compute 算出来仍在过去，调度器按 maxLate
+	// 判掉，不会补发一条陈年提醒。
+	restored, err := s.getWith(tx, id, false)
+	if err != nil {
+		return Task{}, err
+	}
+	if _, err := s.syncReminders(tx, restored, false); err != nil {
+		return Task{}, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Task{}, fmt.Errorf("提交事务: %w", err)
 	}

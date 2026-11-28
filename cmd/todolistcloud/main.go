@@ -175,15 +175,21 @@ func runServe(args []string) error {
 		FrontendAt: frontendAt,
 	})
 
-	// 重复实例的两条驱动：启动补齐 + 定时物化。
+	// 后台循环：重复物化、提醒投递、逾期催办。
 	//
-	// 为什么必须有启动补齐：停机期间到期的发生不会自己冒出来。
-	// 没有这一步，服务器半夜重启一次，第二天就少了一整批重复任务，
-	// 而且少得无声无息——这正是 AC-07 要求「重启后实例去重」的原因：
+	// 顺序与依赖有讲究：
+	//   - 重复物化必须最先跑，否则「刚物化出来的任务」的提醒要多等一轮；
+	//   - 提醒投递在它之后，每次投递前还会二次核对任务状态；
+	//   - 催办独立成一条，它按天而不是按分钟判断。
+	//
+	// 为什么必须有启动补齐：停机期间到期的发生与提醒都不会自己冒出来。
+	// 没有这一步，服务器半夜重启一次，第二天就少了一整批重复任务与
+	// 一批提醒，而且少得无声无息——这正是 AC-07 要求「重启后实例去重」、
+	// 开发文档 3.3 要求「补发有意义的普通提醒」的原因：
 	// 既要补齐，又不能补出重复。
-	materializerCtx, stopMaterializer := context.WithCancel(context.Background())
-	defer stopMaterializer()
-	srv.StartRecurrenceLoop(materializerCtx)
+	bgCtx, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+	srv.StartBackgroundLoops(bgCtx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.Listen,

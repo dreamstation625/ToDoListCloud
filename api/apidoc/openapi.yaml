@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ToDoListCloud API
-  version: 1.5.0
+  version: 1.6.0
   description: |
     单用户个人待办与排期服务的 HTTP 接口。
 
@@ -41,6 +41,16 @@ tags:
     description: 日程
   - name: recurrence
     description: 重复规则、预览与发生
+  - name: reminders
+    description: 提醒规则与发送历史
+  - name: notifications
+    description: 通知中心
+  - name: channels
+    description: 通知渠道配置与测试投递
+  - name: push
+    description: 浏览器推送订阅
+  - name: nudge
+    description: 逾期催办
 
 paths:
   /api/v1/meta:
@@ -1732,6 +1742,531 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
 
+  /api/v1/tasks/{id}/reminders:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [reminders]
+      summary: 列出任务的提醒规则
+      description: |
+        每条规则都带一个 `fire` 对象，说明「它下次什么时候响」。
+
+        这是必须区分两件事的地方：
+        - `fire.nextFireAt` 有值 → 会响；
+        - `fire.skipReason` 非空 → **有规则但不会响**。
+
+        后者常见于「任务还没排期」这种事。界面上如果只说「没有提醒」，
+        用户设了提醒却收不到，就再也查不出原因了。
+      responses:
+        '200':
+          description: 规则列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/ReminderView'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [reminders]
+      summary: 新建一条提醒
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReminderInput'}
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReminderView'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/tasks/{id}/reminder-jobs:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [reminders]
+      summary: 提醒的发送历史
+      description: |
+        回答「这条提醒为什么没发」。每行带 `state`、`attempts`、
+        `lastError`（给人看的原因）与 `lastResponse`（外部渠道的原始响应摘要）。
+
+        `state` 的取值要分清：`canceled` 是「已失效」不是「失败」——
+        改期、完成、取消都会让作业进这个状态，把它和 `failed` 混在一起
+        会让界面上出现一堆莫名的红色记录。
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, default: 50, maximum: 200}
+      responses:
+        '200':
+          description: 作业列表，最近的在前面
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/ReminderJob'}
+
+  /api/v1/reminders/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    patch:
+      tags: [reminders]
+      summary: 修改一条提醒
+      description: |
+        完整替换语义：`triggerKind`、`channels` 都要给全。这几项互相约束
+        （切到 `at_time` 时 `offsetMinutes` 会被清掉），部分更新会造出
+        「用户以为保留了旧提前量、实际已被清空」的状态。
+
+        服务端会在**同一个事务**里作废旧作业并按新规则重排，因此响应里的
+        `fire` 已经是新规则算出来的结果。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReminderInput'}
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReminderView'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+    delete:
+      tags: [reminders]
+      summary: 删除一条提醒
+      parameters:
+        - $ref: '#/components/parameters/RequiredVersion'
+      responses:
+        '204':
+          description: 已删除
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+
+  /api/v1/reminders/{id}/snooze:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [reminders]
+      summary: 临时忽略这条提醒
+      description: |
+        「这次先别吵我」的动作，不是修改规则，因此不动 `version`——
+        两台设备先后点「延后」不该互相冲突。延后期间的作业会一并推后。
+
+        `until` 传空串表示取消延后，立刻恢复正常提醒。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                until: {type: string, format: date-time, description: 为空表示取消延后}
+      responses:
+        '200':
+          description: 已延后
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReminderView'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/notifications:
+    get:
+      tags: [notifications]
+      summary: 通知中心
+      description: |
+        未读优先、时间倒序。与列表一起返回未读数，两者永远同源——
+        分成两次请求会出现「列表清了但红点还在」这类不一致。
+
+        每条通知带 `resourceType` / `resourceId`，界面据此跳回任务或日程。
+      parameters:
+        - name: unread
+          in: query
+          description: 传 1 或 true 只看未读
+          schema: {type: string}
+        - name: limit
+          in: query
+          schema: {type: integer, default: 50, maximum: 200}
+        - name: cursor
+          in: query
+          description: 上一页最后一条的 id
+          schema: {type: string}
+      responses:
+        '200':
+          description: 通知列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/Notification'}
+                  unread: {type: integer, description: 未读总数}
+
+  /api/v1/notifications/read-all:
+    post:
+      tags: [notifications]
+      summary: 全部标为已读
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: {type: integer}
+                  unread: {type: integer, enum: [0]}
+
+  /api/v1/notifications/{id}/read:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [notifications]
+      summary: 标为已读
+      description: 幂等。重复标已读不报错，也不刷新时间戳——否则「第一次读到的时间」会被覆盖。
+      responses:
+        '200':
+          description: 已标记
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: {$ref: '#/components/schemas/Notification'}
+                  unread: {type: integer}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/channels:
+    get:
+      tags: [channels]
+      summary: 渠道配置与可用状态
+      description: |
+        返回两份数据：
+
+        - `items` 是配置记录（邮件、钉钉、飞书、Webhook 才有记录）；
+        - `statuses` 是六个渠道各自的可用状态。
+
+        必须一起返回。只有配置列表的话，用户配好了仍然收不到时看不出
+        差在哪——例如浏览器推送需要某台设备先授权，这件事不在配置表里。
+      responses:
+        '200':
+          description: 配置与状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/ChannelConfig'}
+                  statuses:
+                    type: array
+                    items: {$ref: '#/components/schemas/ChannelStatus'}
+    post:
+      tags: [channels]
+      summary: 新建渠道配置
+      description: |
+        `kind` 只能是 `email`、`dingtalk`、`feishu`、`webhook`。
+        站内通知与浏览器推送没有服务端凭据，无法作为配置创建。
+
+        同类渠道可以配多条（两个钉钉群、收发两个邮箱），投递时全部发。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChannelConfigInput'}
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChannelConfig'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/channels/test:
+    post:
+      tags: [channels]
+      summary: 发一条测试通知
+      description: |
+        **总是返回 200**，除非请求本身不合法。失败在响应体里：
+
+        ```json
+        {"ok": false, "reason": "对端返回 HTTP 401：token 无效"}
+        ```
+
+        把发送失败包成 4xx/5xx 会让界面只能显示「请求失败」，而用户真正
+        需要看到的是渠道返回的那句话。
+
+        结果同时写入该渠道配置的 `lastTestedAt` / `lastTestOk` /
+        `lastTestError`，界面刷新列表即可看到结论。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind:
+                  type: string
+                  enum: [inapp, webpush, email, dingtalk, feishu, webhook]
+                targetId:
+                  type: string
+                  description: 只测某一条配置时给出；省略则测该类型的全部配置
+      responses:
+        '200':
+          description: 测试结果（成功与失败都是 200）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  reason: {type: string, description: 成功或失败的可读说明}
+                  channel: {type: string}
+
+  /api/v1/channels/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    patch:
+      tags: [channels]
+      summary: 修改渠道配置
+      description: |
+        完整替换语义。修改后 `lastTestOk` 会被清空——配置变了，
+        「上次测试成功」这个结论就失效了，否则界面会出现「测试通过 ✓」
+        但实际凭据已经换成错的。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChannelConfigInput'}
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChannelConfig'}
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+    delete:
+      tags: [channels]
+      summary: 删除渠道配置
+      description: |
+        删除后引用它的提醒规则**不会**自动改：规则里的渠道名还在，投递时
+        被判成「渠道未配置」。静默改规则会让用户在别处看到渠道列表莫名少一项。
+      parameters:
+        - $ref: '#/components/parameters/RequiredVersion'
+      responses:
+        '204':
+          description: 已删除
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/VersionConflict'
+
+  /api/v1/push/public-key:
+    get:
+      tags: [push]
+      summary: 浏览器推送的 VAPID 公钥
+      description: |
+        前端把 `publicKey` 传给 `pushManager.subscribe({applicationServerKey})`。
+
+        `available` 为 false 说明服务端推送密钥不可用（通常是密钥文件
+        权限问题），此时 `reason` 给出具体原因。`subscriptions` 为 0
+        而 `available` 为 true 是常见状态：服务端就绪，但还没有任何设备
+        点过「允许通知」——界面要据此提示用户去做那一步。
+      responses:
+        '200':
+          description: 公钥与订阅概况
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available: {type: boolean}
+                  publicKey: {type: string, description: base64url 无填充的未压缩 P-256 公钥}
+                  subject: {type: string, description: VAPID 联系地址}
+                  subscriptions: {type: integer, description: 可用的设备订阅数}
+                  reason: {type: string, description: available 为 false 时的原因}
+
+  /api/v1/push/subscriptions:
+    get:
+      tags: [push]
+      summary: 已登记的推送设备
+      description: |
+        `endpoint` 只返回主机名（形如 `fcm.googleapis.com/…`）。完整端点
+        本身配合订阅密钥就能发起推送，没必要在界面上原样显示。
+      responses:
+        '200':
+          description: 设备列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/PushSubscription'}
+    post:
+      tags: [push]
+      summary: 登记一台设备的订阅
+      description: |
+        按 `endpoint` 做 upsert：浏览器在同一个端点上重复 `subscribe()`
+        返回的是同一份订阅，重复插入只会撞唯一约束。
+
+        服务端推送密钥不可用时返回 400 `channel.credentials_missing`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, keys]
+              properties:
+                endpoint: {type: string, format: uri}
+                keys:
+                  type: object
+                  required: [p256dh, auth]
+                  properties:
+                    p256dh: {type: string}
+                    auth: {type: string}
+      responses:
+        '201':
+          description: 已登记
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PushSubscription'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+    delete:
+      tags: [push]
+      summary: 退订一台设备
+      description: |
+        按 `endpoint` 删除而不是按 id：浏览器 `unsubscribe()` 之后只拿得到
+        endpoint。放在请求体而不是路径里——endpoint 是完整 URL，
+        路径编码稍有不一致（`+` 与 `%2B`）就删不掉。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint]
+              properties:
+                endpoint: {type: string, format: uri}
+      responses:
+        '204':
+          description: 已退订
+
+  /api/v1/tasks/{id}/nudge:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [nudge]
+      summary: 任务的催办设置
+      responses:
+        '200':
+          description: 催办设置
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NudgeSetting'}
+    patch:
+      tags: [nudge]
+      summary: 开关催办或改催办时刻
+      description: |
+        逾期催办的节奏是「每天到了本地时刻，若任务仍到期未完成就提醒一次」，
+        完成、取消或关闭催办后停止。按任务的**本地日期**去重，
+        不是按 24 小时——后者会让「每天 09:00 催」在夏令时切换日变成 08:00。
+
+        关闭催办时会把当天已排的催办作业一并作废，否则用户关掉开关后
+        几秒内仍可能收到一条，会认为开关没生效。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: {type: boolean}
+                local: {type: string, example: '09:00', description: HH:MM 本地时刻}
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NudgeSetting'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+
+  /api/v1/projects/{id}/nudge:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    patch:
+      tags: [nudge]
+      summary: 设置项目的催办渠道
+      description: |
+        催办渠道放在项目上而不是任务上：「这个项目逾期了就发到那个群」
+        是项目级策略，也是按项目定的。逐任务配置会让「新增任务时忘了配
+        渠道 → 收不到催办」变成常态。
+
+        渠道列表为空时回退站内通知，不是「不发」。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channels]
+              properties:
+                channels:
+                  type: array
+                  items:
+                    type: string
+                    enum: [inapp, webpush, email, dingtalk, feishu, webhook]
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId: {type: string}
+                  channels: {type: array, items: {type: string}}
+                  effectiveChannels:
+                    type: array
+                    items: {type: string}
+                    description: 实际会发到的渠道；未配置时为 [inapp]
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2295,6 +2830,245 @@ components:
           type: object
           additionalProperties: {type: string}
           description: 字段级错误明细，键为字段名
+
+    ReminderFire:
+      type: object
+      description: |
+        一条规则「会不会响」的派生信息。两个字段互斥。
+
+        `skipReason` 非空不是错误，是**正常但会让人困惑**的状态：
+        任务还没排期、规则被停用、排期时间无法解析。界面必须把它
+        显示出来，否则用户设了提醒却永远收不到，也查不出原因。
+      properties:
+        nextFireAt:
+          type: string
+          format: date-time
+          description: 下一次触发的绝对时刻（UTC）
+        skipReason:
+          type: string
+          description: 算不出触发时刻的原因；非空表示这条提醒不会响
+
+    Reminder:
+      type: object
+      properties:
+        id: {type: string}
+        resourceType: {type: string, enum: [task, event]}
+        resourceId: {type: string}
+        projectId: {type: string}
+        triggerKind:
+          type: string
+          enum: [before_start, before_end, at_time]
+          description: |
+            `before_start` / `before_end` 按排期提前；
+            `at_time` 是一个与排期无关的绝对时刻。
+        offsetMinutes:
+          type: [integer, 'null']
+          description: 提前量，仅 before_* 使用。0 是合法值（正好在那一刻）
+        atLocal:
+          type: string
+          description: |
+            一列两种含义，由 `triggerKind` 决定：
+            `at_time` 时是绝对时刻（RFC 3339）；
+            `before_*` 时是**日期精度排期的本地提醒时刻**（HH:MM）。
+
+            存 HH:MM 而不是时间戳：夏令时切换日存时间戳会漂成 08:00 或 10:00。
+        channels:
+          type: array
+          description: 渠道标识，保序：用户勾选的顺序就是他的优先级
+          items:
+            type: string
+            enum: [inapp, webpush, email, dingtalk, feishu, webhook]
+        enabled: {type: boolean}
+        snoozedUntil:
+          type: [string, 'null']
+          format: date-time
+          description: 「临时忽略到某个时刻」，非空且在未来时不生成作业
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+
+    ReminderView:
+      type: object
+      properties:
+        rule: {$ref: '#/components/schemas/Reminder'}
+        fire: {$ref: '#/components/schemas/ReminderFire'}
+
+    ReminderInput:
+      type: object
+      required: [triggerKind, channels]
+      properties:
+        triggerKind:
+          type: string
+          enum: [before_start, before_end, at_time]
+        offsetMinutes:
+          type: integer
+          minimum: 0
+          maximum: 527040
+          description: before_* 必填。上限一年，超过必然是把秒或天当成了分钟
+        atLocal:
+          type: string
+          description: |
+            `at_time` 必填且需 RFC 3339；`before_*` 可省略，缺省 09:00，
+            必须是 HH:MM。缺省 09:00 而不是 00:00：零点提醒等于
+            「前一天晚上就该看到」，而大多数人打开待办是在上班之后。
+        channels:
+          type: array
+          description: 至少一项。空渠道的提醒等于不提醒，服务端直接拒绝
+          items:
+            type: string
+            enum: [inapp, webpush, email, dingtalk, feishu, webhook]
+        enabled: {type: boolean, default: true}
+        version: {type: integer, description: 修改时必填}
+
+    ReminderJob:
+      type: object
+      properties:
+        id: {type: string}
+        reminderId:
+          type: string
+          description: 空表示这是一条逾期催办作业（催办没有对应的提醒规则）
+        resourceType: {type: string}
+        resourceId: {type: string}
+        fireAt: {type: string, format: date-time}
+        channel: {type: string}
+        state:
+          type: string
+          enum: [pending, sending, sent, failed, canceled]
+          description: |
+            `canceled` 是「已失效」不是「失败」——改期、完成、取消、关闭催办
+            都会让作业进这个状态。与 `failed` 混在一起会让界面上出现一堆
+            莫名失败的红条。
+        attempts: {type: integer}
+        lastError:
+          type: string
+          description: 给人看的失败原因（来自渠道实现，已截断）
+        lastResponse:
+          type: string
+          description: 外部渠道的原始响应摘要，用于排查对端到底说了什么
+        nextAttemptAt:
+          type: string
+          format: date-time
+          description: 退避后的下次尝试时刻
+        updatedAt: {type: string, format: date-time}
+
+    Notification:
+      type: object
+      properties:
+        id: {type: string}
+        title: {type: string}
+        body: {type: string}
+        resourceType:
+          type: string
+          description: 用于跳回任务或日程
+        resourceId: {type: string}
+        channel:
+          type: string
+          description: 这条记录是哪个渠道产生的；外部渠道的通知不写这条记录
+        jobId:
+          type: string
+          description: 指回产生它的作业，界面据此显示该次投递的发送状态
+        read: {type: boolean}
+        readAt: {type: string, format: date-time}
+        createdAt: {type: string, format: date-time}
+
+    ChannelConfig:
+      type: object
+      properties:
+        id: {type: string}
+        kind:
+          type: string
+          enum: [email, dingtalk, feishu, webhook]
+          description: 站内与浏览器推送不需要服务端凭据，不能作为配置创建
+        name:
+          type: string
+          description: 可读名称，例如「工作邮箱」「研发群」
+        config:
+          type: object
+          additionalProperties: {type: string}
+          description: |
+            各渠道自己的字段集合：
+
+            - email：`host`、`port`、`tls`、`username`、`password`、`from`、`to`
+            - dingtalk：`url`、`secret`（加签密钥，可选）
+            - feishu：`url`
+            - webhook：`url`
+        enabled: {type: boolean}
+        version: {type: integer}
+        lastTestedAt: {type: string, format: date-time}
+        lastTestOk:
+          type: boolean
+          description: 最近一次测试的结论；修改配置后会被清空
+        lastTestError:
+          type: string
+          description: 最近一次测试失败的可读原因
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+
+    ChannelConfigInput:
+      type: object
+      required: [kind, config]
+      properties:
+        kind:
+          type: string
+          enum: [email, dingtalk, feishu, webhook]
+        name: {type: string}
+        config:
+          type: object
+          additionalProperties: {type: string}
+        enabled: {type: boolean, default: true}
+        version: {type: integer, description: 修改时必填}
+
+    ChannelStatus:
+      type: object
+      properties:
+        channel:
+          type: string
+          enum: [inapp, webpush, email, dingtalk, feishu, webhook]
+        configured:
+          type: boolean
+          description: |
+            Web Push 要求「有密钥 **且** 至少有一台设备订阅」。只看密钥的话
+            界面会显示「已就绪」，而用户会一直等一个永远不会出现的通知——
+            缺的那一步（在浏览器里点「允许通知」）在服务端看不见。
+        reason:
+          type: string
+          description: 不可用时的可读解释
+        detail:
+          type: string
+          description: 可用时仍需注意的补充说明，例如「尚无设备订阅」
+
+    PushSubscription:
+      type: object
+      properties:
+        id: {type: string}
+        endpoint:
+          type: string
+          description: 请求时给完整端点；列表返回时只保留主机名
+        userAgent: {type: string}
+        createdAt: {type: string, format: date-time}
+        lastOkAt: {type: string, format: date-time}
+        failCount:
+          type: integer
+          description: 连续失败次数。达 5 次或收到 404/410 后该订阅被摘除
+
+    NudgeSetting:
+      type: object
+      properties:
+        taskId: {type: string}
+        enabled: {type: boolean}
+        local:
+          type: string
+          example: '09:00'
+          description: 每天在这个本地时刻之后催一次
+        projectId: {type: string}
+        channels:
+          type: array
+          description: 项目上配置的催办渠道，可能为空
+          items: {type: string}
+        effectiveChannels:
+          type: array
+          description: 实际会发到的渠道；项目未配置时为 [inapp]，不是「不发」
+          items: {type: string}
 
   responses:
     InvalidArgument:

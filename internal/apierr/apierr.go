@@ -128,7 +128,11 @@ func statusFor(code Code) int {
 	switch code {
 	case InvalidArgument, TaskTitleRequired, TaskInvalidRange, TaskInvalidTransition,
 		TaskParentCrossProject, TaskNestedSubtask, DependencySelfReference,
-		DependencyUnscheduled, RecurrenceInvalidRule, ReminderInvalidTarget:
+		DependencyUnscheduled, RecurrenceInvalidRule, ReminderInvalidTarget,
+		// 渠道缺配置是「请求里要建的这条配置不完整」，属于请求问题。
+		// 落到 default 会返回 500，用户看到的是「服务端崩了」，
+		// 而实际只需把 host / from / to 填上。
+		ChannelCredentialsMissing:
 		return http.StatusBadRequest
 	case Unauthorized:
 		return http.StatusUnauthorized

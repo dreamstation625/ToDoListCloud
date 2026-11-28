@@ -5,12 +5,22 @@
  * 用「卡片分节」而不是整页表单：每一项之间是独立的功能块，
  * 分开后每块都能单独解释自己，也便于以后往里加新分节。
  */
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import AppShell from '@/components/AppShell.vue'
 import { applyTheme, useAuthStore, type Theme } from '@/stores/auth'
 import { ApiError } from '@/lib/api'
+import { useRemindersStore } from '@/stores/reminders'
+import {
+  CHANNEL_HINT,
+  CHANNEL_LABEL,
+  CONFIGURABLE_CHANNELS,
+  type Channel,
+  type ChannelConfig,
+} from '@/lib/types'
 
 const auth = useAuthStore()
+const rem = useRemindersStore()
+
 const saving = ref(false)
 const message = ref('')
 const error = ref('')
@@ -37,6 +47,192 @@ async function setTheme(theme: Theme) {
     saving.value = false
   }
 }
+
+/* ==========================================================================
+   通知渠道
+   ========================================================================== */
+
+onMounted(async () => {
+  await Promise.all([rem.loadChannels(), rem.loadPush()])
+})
+
+/** 每类渠道自己需要的字段。key 与后端 config map 的键一一对应。 */
+const CHANNEL_FIELDS: Record<string, { key: string; label: string; hint?: string; secret?: boolean }[]> = {
+  email: [
+    { key: 'host', label: 'SMTP 主机', hint: '例如 smtp.example.com' },
+    { key: 'port', label: '端口', hint: '465（SSL）或 587（STARTTLS）' },
+    { key: 'username', label: '用户名' },
+    { key: 'password', label: '密码或授权码', secret: true },
+    { key: 'from', label: '发件地址' },
+    { key: 'to', label: '收件地址', hint: '多个用逗号分隔' },
+  ],
+  dingtalk: [
+    { key: 'url', label: '机器人 Webhook', hint: '群设置 → 智能群助手 → 添加机器人' },
+    { key: 'secret', label: '加签密钥', hint: '可选。启用了「加签」才需要填', secret: true },
+  ],
+  feishu: [{ key: 'url', label: '机器人 Webhook', hint: '群设置 → 群机器人 → 自定义机器人' }],
+  webhook: [{ key: 'url', label: '目标地址', hint: '会收到一个 JSON POST' }],
+}
+
+/** 正在编辑的配置。为空表示没有打开任何编辑态。 */
+const editing = ref<{ id: string; kind: Channel; name: string; config: Record<string, string>; enabled: boolean } | null>(null)
+const editingErr = ref('')
+const editingBusy = ref(false)
+
+/** 测试结果按渠道记：失败原因必须留在屏幕上，而不是一闪而过。 */
+const testResult = ref<Record<string, { ok: boolean; reason: string }>>({})
+const testing = ref('')
+
+function startCreate(kind: Channel) {
+  editingErr.value = ''
+  editing.value = {
+    id: '',
+    kind,
+    name: CHANNEL_LABEL[kind],
+    config: Object.fromEntries((CHANNEL_FIELDS[kind] ?? []).map((f) => [f.key, ''])),
+    enabled: true,
+  }
+}
+
+function startEdit(cfg: ChannelConfig) {
+  editingErr.value = ''
+  editing.value = {
+    id: cfg.id,
+    kind: cfg.kind,
+    name: cfg.name,
+    // 后端可能返回比表单更多的键（例如旧版本留下的），这里保留它们，
+    // 免得一次编辑顺手把不认识的配置抹掉。
+    config: { ...cfg.config },
+    enabled: cfg.enabled,
+  }
+}
+
+async function submitChannel() {
+  const ed = editing.value
+  if (!ed || editingBusy.value) return
+  editingBusy.value = true
+  editingErr.value = ''
+  try {
+    await rem.saveChannel({
+      id: ed.id || undefined,
+      kind: ed.kind,
+      name: ed.name.trim() || CHANNEL_LABEL[ed.kind],
+      config: ed.config,
+      enabled: ed.enabled,
+    })
+    editing.value = null
+  } catch (e) {
+    editingErr.value = e instanceof ApiError ? e.message : '保存失败'
+  } finally {
+    editingBusy.value = false
+  }
+}
+
+async function runTest(kind: Channel, targetId?: string) {
+  const key = targetId || kind
+  testing.value = key
+  try {
+    // 这个接口总是返回 200，成败在响应体里。因此不用 try/catch 判成败。
+    testResult.value = { ...testResult.value, [key]: await rem.testChannel(kind, targetId) }
+  } catch (e) {
+    // 只有请求本身失败（网络、未登录）才会走到这里。
+    testResult.value = {
+      ...testResult.value,
+      [key]: { ok: false, reason: e instanceof Error ? e.message : '请求失败' },
+    }
+  } finally {
+    testing.value = ''
+  }
+}
+
+async function removeChannel(cfg: ChannelConfig) {
+  if (!window.confirm(`删除「${cfg.name}」？引用它的提醒不会自动改，会变成「渠道未配置」。`)) return
+  try {
+    await rem.deleteChannel(cfg)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : '删除失败'
+  }
+}
+
+const configsOf = (kind: Channel) => rem.channels.filter((c) => c.kind === kind)
+
+/* ==========================================================================
+   浏览器推送
+   ========================================================================== */
+
+const pushBusy = ref(false)
+const pushMsg = ref('')
+const pushErr = ref('')
+
+/**
+ * 本机是否已经订阅。
+ *
+ * 判断依据是浏览器里的订阅 + 服务端的设备数。只看服务端数不够：
+ * 别的设备订阅过，本机仍然是没订阅的状态，界面若显示「已开启」
+ * 用户就会在这里等一条永远不会来的通知。
+ */
+const thisDeviceSubscribed = ref(false)
+
+async function refreshLocalSubscription() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    thisDeviceSubscribed.value = false
+    return
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready
+    const sub = await reg.pushManager.getSubscription()
+    thisDeviceSubscribed.value = !!sub
+  } catch {
+    thisDeviceSubscribed.value = false
+  }
+}
+
+onMounted(() => {
+  void refreshLocalSubscription()
+})
+
+async function enablePush() {
+  pushBusy.value = true
+  pushMsg.value = ''
+  pushErr.value = ''
+  try {
+    await rem.subscribePush()
+    await refreshLocalSubscription()
+    pushMsg.value = '本机推送已开启。之后即使没开这个页面，也能收到系统通知。'
+  } catch (e) {
+    pushErr.value = e instanceof Error ? e.message : '开启失败'
+  } finally {
+    pushBusy.value = false
+  }
+}
+
+async function disablePush() {
+  pushBusy.value = true
+  pushMsg.value = ''
+  pushErr.value = ''
+  try {
+    await rem.unsubscribePush()
+    await refreshLocalSubscription()
+    pushMsg.value = '本机推送已停止。'
+  } catch (e) {
+    pushErr.value = e instanceof Error ? e.message : '停止失败'
+  } finally {
+    pushBusy.value = false
+  }
+}
+
+/** 浏览器层面的支持情况。不支持时说清楚原因，别让用户去乱试。 */
+const pushSupport = computed(() => {
+  if (typeof window === 'undefined') return { ok: false, why: '' }
+  if (!window.isSecureContext) {
+    // 用 http 访问局域网 IP 是最常见的踩坑点：Service Worker 只在
+    // 安全上下文里可用，而 localhost 是例外。
+    return { ok: false, why: '当前不是安全上下文。浏览器推送要求 HTTPS，或通过 localhost 访问。' }
+  }
+  if (!('serviceWorker' in navigator)) return { ok: false, why: '这个浏览器不支持 Service Worker。' }
+  if (!('PushManager' in window)) return { ok: false, why: '这个浏览器不支持 Web Push。' }
+  return { ok: true, why: '' }
+})
 </script>
 
 <template>
@@ -82,6 +278,211 @@ async function setTheme(theme: Theme) {
         <p v-if="message" class="note">{{ message }}</p>
       </Transition>
       <p v-if="error" class="alert alert-error">{{ error }}</p>
+    </section>
+
+    <!-- ============================== 通知渠道 ============================== -->
+    <section class="card wide">
+      <div class="card-head">
+        <h2>通知渠道</h2>
+        <p class="desc">
+          提醒可以同时发到多个渠道。站内通知和浏览器推送不需要配置；
+          其余四个要在这里填好凭据，否则勾了也发不出去。
+        </p>
+      </div>
+
+      <p v-if="rem.channelsError" class="alert alert-error">{{ rem.channelsError }}</p>
+
+      <!--
+        六个渠道全部列出，包括「不需要配置」的那两个。
+        只列可配置的四个会让用户以为这个应用不支持下站内通知，
+        而它其实是最稳的那一条。
+      -->
+      <div class="ch-list">
+        <div v-for="ch in (['inapp', 'webpush', ...CONFIGURABLE_CHANNELS] as Channel[])" :key="ch" class="ch-row">
+          <div class="ch-main">
+            <div class="ch-title">
+              <span class="ch-name">{{ CHANNEL_LABEL[ch] }}</span>
+              <span v-if="rem.statusOf(ch)?.configured" class="pip ok">可用</span>
+              <span v-else class="pip off">{{ rem.statusOf(ch)?.reason || '未配置' }}</span>
+            </div>
+            <p class="ch-hint">{{ CHANNEL_HINT[ch] }}</p>
+            <!-- detail 是「可用但还差一步」，最典型的是浏览器推送
+                 还没有任何设备订阅。这句必须显示，否则用户看到
+                 「可用」然后一直等。 -->
+            <p v-if="rem.statusOf(ch)?.detail" class="ch-detail">{{ rem.statusOf(ch)?.detail }}</p>
+
+            <!-- 某类的已有配置 -->
+<div v-if="ch !== 'inapp' && ch !== 'webpush'" class="cfg-list">
+                  <div v-for="cfg in configsOf(ch)" :key="cfg.id" class="cfg">
+                <div class="cfg-top">
+                  <span class="cfg-name">{{ cfg.name }}</span>
+                  <span v-if="!cfg.enabled" class="pip off">已停用</span>
+                  <span v-if="cfg.lastTestOk === true" class="pip ok">上次测试通过</span>
+                  <span v-else-if="cfg.lastTestOk === false" class="pip bad">上次测试失败</span>
+                </div>
+                <p v-if="cfg.lastTestError" class="cfg-err">{{ cfg.lastTestError }}</p>
+                <div class="cfg-actions">
+                  <button class="mini" type="button" :disabled="testing === cfg.id" @click="runTest(ch, cfg.id)">
+                    {{ testing === cfg.id ? '发送中…' : '发测试通知' }}
+                  </button>
+                  <button class="mini" type="button" @click="startEdit(cfg)">编辑</button>
+                  <button class="mini danger" type="button" @click="removeChannel(cfg)">删除</button>
+                </div>
+                <!-- 测试结果留在原地。这个接口永远 200，成败只能看这里。 -->
+                <p
+                  v-if="testResult[cfg.id]"
+                  class="test-result"
+                  :class="testResult[cfg.id].ok ? 'ok' : 'bad'"
+                >
+                  {{ testResult[cfg.id].ok ? '已发出：' : '发送失败：' }}{{ testResult[cfg.id].reason }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="ch-side">
+            <button
+              v-if="ch !== 'inapp' && ch !== 'webpush'"
+              class="mini"
+              type="button"
+              @click="startCreate(ch)"
+            >
+              添加
+            </button>
+            <!-- 站内通知不需要测试按钮：它一定会成功，测了也没有信息量 -->
+            <button
+              v-else-if="ch === 'inapp'"
+              class="mini"
+              type="button"
+              :disabled="testing === 'inapp'"
+              @click="runTest('inapp')"
+            >
+              {{ testing === 'inapp' ? '发送中…' : '发测试通知' }}
+            </button>
+            <span v-else class="ch-side-note">见下方</span>
+          </div>
+
+          <p
+            v-if="testResult[ch]"
+            class="test-result wide"
+            :class="testResult[ch].ok ? 'ok' : 'bad'"
+          >
+            {{ testResult[ch].ok ? '已发出：' : '发送失败：' }}{{ testResult[ch].reason }}
+          </p>
+        </div>
+      </div>
+
+      <!-- 渠道配置编辑表单 -->
+      <form v-if="editing" class="cfg-form anim-scale-in" @submit.prevent="submitChannel">
+        <div class="form-head">
+          <h3>{{ editing.id ? '编辑' : '新增' }}{{ CHANNEL_LABEL[editing.kind] }}配置</h3>
+          <button class="mini" type="button" @click="editing = null">取消</button>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="cfg-name">名称</label>
+          <input id="cfg-name" v-model="editing.name" class="input" type="text" maxlength="80" />
+          <p class="hint">用来区分同类配置，例如「工作邮箱」「研发群」。</p>
+        </div>
+
+        <div v-for="f in CHANNEL_FIELDS[editing.kind] ?? []" :key="f.key" class="field">
+          <label class="field-label" :for="`f-${f.key}`">{{ f.label }}</label>
+          <input
+            :id="`f-${f.key}`"
+            v-model="editing.config[f.key]"
+            class="input"
+            :type="f.secret ? 'password' : 'text'"
+            autocomplete="off"
+          />
+          <p v-if="f.hint" class="hint">{{ f.hint }}</p>
+        </div>
+
+        <label class="check">
+          <input v-model="editing.enabled" type="checkbox" />
+          <span>启用这条配置</span>
+        </label>
+
+        <p v-if="editingErr" class="alert alert-error">{{ editingErr }}</p>
+
+        <div class="form-actions">
+          <button class="btn sm" type="submit" :disabled="editingBusy">
+            {{ editingBusy ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ============================== 浏览器推送 ============================== -->
+    <section class="card wide">
+      <div class="card-head">
+        <h2>浏览器推送</h2>
+        <p class="desc">
+          开启后，即使没打开这个页面，也能在本机收到系统通知。
+          每台设备要单独开启——手机上开了，电脑上仍然是关的。
+        </p>
+      </div>
+
+      <p v-if="rem.pushError" class="alert alert-error">{{ rem.pushError }}</p>
+
+      <!-- 浏览器不支持时只说明原因，不显示任何按钮：
+           给一个点了必然失败的按钮是最糟的交互 -->
+      <p v-if="!pushSupport.ok" class="alert">{{ pushSupport.why }}</p>
+
+      <template v-else>
+        <!-- 服务端密钥不可用：这是部署侧的问题，前端只能如实转述 -->
+        <p v-if="rem.pushKey && !rem.pushKey.available" class="alert alert-error">
+          服务端尚未启用推送：{{ rem.pushKey.reason || '推送密钥不可用' }}。
+          请检查实例的 VAPID 密钥配置。
+        </p>
+
+        <template v-else>
+          <div class="push-state">
+            <div class="push-line">
+              <span class="pip" :class="thisDeviceSubscribed ? 'ok' : 'off'">
+                {{ thisDeviceSubscribed ? '本机已开启' : '本机未开启' }}
+              </span>
+              <span class="push-count">
+                已登记 {{ rem.pushKey?.subscriptions ?? 0 }} 台设备
+              </span>
+            </div>
+
+            <div class="push-actions">
+              <button v-if="!thisDeviceSubscribed" class="btn sm" type="button" :disabled="pushBusy" @click="enablePush">
+                {{ pushBusy ? '正在开启…' : '开启本机推送' }}
+              </button>
+              <button v-else class="btn btn-ghost sm" type="button" :disabled="pushBusy" @click="disablePush">
+                {{ pushBusy ? '正在停止…' : '停止本机推送' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 服务端就绪但没有任何设备订阅：这是最常见的「我配好了却收不到」，
+               点破那一步在浏览器里 -->
+          <p v-if="rem.pushKey && rem.pushKey.subscriptions === 0" class="hint">
+            还没有任何设备订阅。点上面的「开启本机推送」，浏览器会弹出授权提示，选「允许」。
+          </p>
+
+          <Transition name="memo">
+            <p v-if="pushMsg" class="note">{{ pushMsg }}</p>
+          </Transition>
+          <p v-if="pushErr" class="alert alert-error">{{ pushErr }}</p>
+
+          <!-- 设备列表只是让用户确认「哪些地方会响」，不提供远程删除：
+               服务端只保存了端点的主机名，按 id 删不掉真正的端点。 -->
+          <div v-if="rem.pushDevices.length" class="devices">
+            <p class="field-label">已登记的设备</p>
+            <div v-for="d in rem.pushDevices" :key="d.id" class="device">
+              <span class="device-host mono">{{ d.endpoint }}</span>
+              <span class="device-meta">{{ d.userAgent || '未知浏览器' }}</span>
+              <span v-if="d.failCount > 0" class="pip bad">连续失败 {{ d.failCount }} 次</span>
+            </div>
+            <p class="hint">
+              要停掉某一台，请在那台设备的浏览器里打开本页点「停止本机推送」；
+              连续失败 5 次或推送服务返回 404/410 的订阅会被自动摘除。
+            </p>
+          </div>
+        </template>
+      </template>
     </section>
 
     <section class="card">
@@ -134,6 +535,12 @@ h1 {
   box-shadow: var(--shadow-xs);
 }
 
+/* 渠道与推送两张卡要宽一些：渠道行里有名称、状态、配置列表和按钮，
+   560px 会把它们挤成一列，读起来很累。 */
+.card.wide {
+  max-width: 720px;
+}
+
 .card-head {
   margin-bottom: var(--sp-4);
 }
@@ -145,11 +552,12 @@ h2 {
   letter-spacing: -0.01em;
 }
 
-/* 46ch 在这里是错的：卡片本身只有 560px 宽，减去内边距还有约 508px，
-   而 46 个中文字符（等宽约 12.5px）只有 575px 之外——它并不会生效，
-   真正截断的是卡片边界。于是「自动变化。」被甩到第二行末尾，
-   变成一行只有四个字的孤行。直接用卡片宽度，靠 text-wrap: pretty
-   让浏览器在断行时尽量平衡两行长度。 */
+h3 {
+  margin: 0;
+  font-size: var(--fs-base);
+  font-weight: 600;
+}
+
 .desc {
   color: var(--text-faint);
   font-size: var(--fs-sm);
@@ -209,6 +617,292 @@ h2 {
   font-size: var(--fs-xs);
 }
 
+/* ------------------------------- 渠道列表 ------------------------------- */
+
+.ch-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.ch-row:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.ch-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ch-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ch-name {
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-weight: 550;
+}
+
+/* 状态用一枚小 pip 而不是彩色胶囊：六行都是胶囊会显得整页在报警 */
+.pip {
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.pip.ok {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.pip.off {
+  background: var(--bg-sunken);
+  color: var(--text-faint);
+}
+
+.pip.bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.ch-hint {
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+}
+
+.ch-detail {
+  margin-top: 3px;
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+}
+
+.ch-side {
+  flex: 0 0 auto;
+}
+
+.ch-side-note {
+  color: var(--text-ghost);
+  font-size: var(--fs-2xs);
+}
+
+.cfg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--sp-2);
+}
+
+.cfg {
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.cfg-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cfg-name {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+}
+
+.cfg-err {
+  margin-top: 3px;
+  color: var(--danger);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+
+.cfg-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.test-result {
+  margin-top: 5px;
+  font-size: var(--fs-2xs);
+  line-height: 1.55;
+}
+
+.test-result.ok {
+  color: var(--success);
+}
+
+.test-result.bad {
+  color: var(--danger);
+}
+
+/* 站内通知的测试结果在行尾，要跨过整行的宽度 */
+.test-result.wide {
+  flex: 0 0 100%;
+  order: 9;
+  margin-top: 2px;
+}
+
+.mini {
+  padding: 3px 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.mini:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.mini.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* ------------------------------ 配置表单 ------------------------------- */
+
+.cfg-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  margin-top: var(--sp-3);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field-label {
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.form-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.btn.sm {
+  padding: 5px 15px;
+  font-size: var(--fs-sm);
+}
+
+/* ------------------------------ 浏览器推送 ------------------------------ */
+
+.push-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.push-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.push-count {
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+}
+
+.push-actions {
+  flex: 0 0 auto;
+}
+
+.devices {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: var(--sp-3);
+  margin-top: var(--sp-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.device {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 0;
+  font-size: var(--fs-xs);
+}
+
+.device-host {
+  color: var(--text-muted);
+}
+
+.device-meta {
+  overflow: hidden;
+  max-width: 40ch;
+  color: var(--text-ghost);
+  font-size: var(--fs-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ------------------------------- 信息列表 ------------------------------- */
 
 .kv {
@@ -246,6 +940,8 @@ h2 {
   font-size: var(--fs-sm);
 }
 
+/* -------------------------------- 动效 --------------------------------- */
+
 .memo-enter-active,
 .memo-leave-active {
   transition:
@@ -257,6 +953,16 @@ h2 {
 .memo-leave-to {
   opacity: 0;
   transform: translateY(-3px);
+}
+
+.anim-scale-in {
+  animation: scale-in var(--dur) var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-scale-in {
+    animation: none;
+  }
 }
 
 @media (max-width: 640px) {
@@ -272,6 +978,21 @@ h2 {
   .segment {
     flex: 1;
     justify-content: center;
+  }
+
+  /* 渠道行在窄屏上折成一列：名称与按钮并排会挤到只剩 100px 给文字 */
+  .ch-row {
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .ch-side {
+    align-self: stretch;
+  }
+
+  .push-state {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 </style>

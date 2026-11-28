@@ -494,6 +494,233 @@ export interface RecurrencePreview {
   completionBased: boolean
 }
 
+/* ==========================================================================
+   提醒、通知与渠道
+   --------------------------------------------------------------------------
+   这一组的关键不是字段，而是几个「看起来像错误、其实不是」的状态：
+     - 规则算不出触发时刻（任务没排期）→ 有提醒但不会响；
+     - 作业 state=canceled（改期/完成作废）→ 已失效，不是失败；
+     - 渠道 detail 非空（例如尚无设备订阅）→ 已就绪，但还差一步。
+   界面必须把三者分别说出来，否则用户的感受统一是「提醒没用」。
+   ========================================================================== */
+
+/** 提醒的触发方式。`before_*` 按排期提前，`at_time` 是绝对时刻。 */
+export type TriggerKind = 'before_start' | 'before_end' | 'at_time'
+
+/**
+ * 渠道标识。
+ *
+ * 顺序就是界面上的排列顺序，也是用户勾选时的默认优先顺序：
+ * 站内最先（永远可用、零配置），浏览器推送次之（同样不需要服务端凭据），
+ * 后面四个都要先去设置里配。
+ */
+export type Channel = 'inapp' | 'webpush' | 'email' | 'dingtalk' | 'feishu' | 'webhook'
+
+export const CHANNELS: readonly Channel[] = [
+  'inapp',
+  'webpush',
+  'email',
+  'dingtalk',
+  'feishu',
+  'webhook',
+] as const
+
+export const CHANNEL_LABEL: Record<Channel, string> = {
+  inapp: '站内通知',
+  webpush: '浏览器推送',
+  email: '邮件',
+  dingtalk: '钉钉',
+  feishu: '飞书',
+  webhook: 'Webhook',
+}
+
+/** 渠道的一句话说明，用在设置页的渠道卡片上。 */
+export const CHANNEL_HINT: Record<Channel, string> = {
+  inapp: '在应用内提醒，无需配置',
+  webpush: '推送到本机浏览器，需要授权',
+  email: '通过部署者配置的 SMTP 发信',
+  dingtalk: '钉钉群机器人，支持加签',
+  feishu: '飞书群机器人',
+  webhook: 'POST 一个 JSON 到你自己的地址',
+}
+
+/** 需要服务端凭据、可以在设置页新建的渠道。站内与浏览器推送不在其中。 */
+export const CONFIGURABLE_CHANNELS: readonly Channel[] = ['email', 'dingtalk', 'feishu', 'webhook'] as const
+
+export interface Reminder {
+  id: string
+  resourceType: 'task' | 'event'
+  resourceId: string
+  projectId?: string
+  triggerKind: TriggerKind
+  /** 提前量，仅 `before_*` 使用。0 是合法值（正好在那一刻）。 */
+  offsetMinutes?: number | null
+  /** 一列两种含义，由 triggerKind 决定：绝对时刻，或日期精度下的本地提醒时刻 HH:MM。 */
+  atLocal?: string
+  channels: Channel[]
+  enabled: boolean
+  snoozedUntil?: string | null
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * 一条规则「会不会响」。
+ *
+ * 两个字段互斥，且**都可能为空**：`at_time` 的提醒发过之后，
+ * 服务端仍能算出那个过去时刻，但它不会再响。所以「没有任何字段」
+ * 也要能显示成一句话，见 `describeFire`。
+ */
+export interface ReminderFire {
+  /** 下一次触发的绝对时刻（UTC）。可能是过去时——那说明它已经发过或错过。 */
+  nextFireAt?: string
+  /** 非空表示这条规则算不出触发时刻，提醒不会响。 */
+  skipReason?: string
+}
+
+export interface ReminderView {
+  rule: Reminder
+  fire: ReminderFire
+}
+
+export type ReminderJobState = 'pending' | 'sending' | 'sent' | 'failed' | 'canceled'
+
+export interface ReminderJob {
+  id: string
+  /** 空表示这是逾期催办作业（催办没有对应的提醒规则）。 */
+  reminderId?: string
+  resourceType: string
+  resourceId: string
+  fireAt: string
+  channel: string
+  state: ReminderJobState
+  attempts: number
+  lastError?: string
+  lastResponse?: string
+  nextAttemptAt?: string
+  updatedAt: string
+}
+
+export interface Notification {
+  id: string
+  title: string
+  body: string
+  resourceType?: string
+  resourceId?: string
+  channel?: string
+  jobId?: string
+  read: boolean
+  readAt?: string
+  createdAt: string
+}
+
+export interface ChannelStatus {
+  channel: Channel
+  configured: boolean
+  /** 不可用时的可读解释。 */
+  reason?: string
+  /** 可用时仍需注意的补充说明，例如「尚无设备订阅」。 */
+  detail?: string
+}
+
+export interface ChannelConfig {
+  id: string
+  kind: Channel
+  name: string
+  config: Record<string, string>
+  enabled: boolean
+  version: number
+  lastTestedAt?: string
+  lastTestOk?: boolean
+  lastTestError?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PushKeyInfo {
+  available: boolean
+  publicKey?: string
+  subject?: string
+  /** 可用的设备订阅数。为 0 且 available 时，缺的那一步在浏览器里。 */
+  subscriptions: number
+  /** available 为 false 时的原因，通常是密钥文件权限。 */
+  reason?: string
+}
+
+export interface PushDevice {
+  id: string
+  /** 只有主机名，例如 `fcm.googleapis.com/…`。 */
+  endpoint: string
+  userAgent?: string
+  createdAt: string
+  lastOkAt?: string
+  failCount: number
+}
+
+export interface NudgeSetting {
+  taskId?: string
+  enabled: boolean
+  /** 每天在这个本地时刻之后催一次。 */
+  local: string
+  projectId?: string
+  /** 项目上配置的催办渠道，可能为空。 */
+  channels: Channel[]
+  /** 实际会发到的渠道。项目未配置时是 `['inapp']`，不是「不发」。 */
+  effectiveChannels: Channel[]
+}
+
+/** 触发方式的中文说明，用在规则列表里。 */
+export function triggerLabel(r: Reminder): string {
+  switch (r.triggerKind) {
+    case 'before_start':
+      return r.offsetMinutes ? `开始前 ${offsetLabel(r.offsetMinutes)}` : '开始时'
+    case 'before_end':
+      return r.offsetMinutes ? `截止前 ${offsetLabel(r.offsetMinutes)}` : '到截止时'
+    case 'at_time':
+      return '在指定时刻'
+  }
+}
+
+/** 把分钟数说成人话。一年 525600 分钟这种量级直接写「365 天」没人读得出来。 */
+export function offsetLabel(minutes: number): string {
+  if (minutes <= 0) return '0 分钟'
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天`
+  if (minutes % 60 === 0) return `${minutes / 60} 小时`
+  return `${minutes} 分钟`
+}
+
+/** 反向：把用户选的「数量 + 单位」折成分钟。 */
+export function toMinutes(amount: number, unit: '分钟' | '小时' | '天'): number {
+  if (unit === '天') return amount * 1440
+  if (unit === '小时') return amount * 60
+  return amount
+}
+
+/**
+ * 把 `fire` 摊成一句能直接显示的话。
+ *
+ * 三种情况必须分开：
+ *   - skipReason 有值 → 不会响，说原因；
+ *   - nextFireAt 在将来 → 会响，说时刻；
+ *   - nextFireAt 在过去 → 已经响过或错过了。**不能说成「已就绪」**，
+ *     那会让一次性的 at_time 提醒看起来永远待发。
+ */
+export function describeFire(
+  fire: ReminderFire,
+  tz: string,
+  formatInstant: (iso: string, tz: string) => string,
+): { text: string; level: 'ok' | 'warn' | 'muted' } {
+  if (fire.skipReason) return { text: fire.skipReason, level: 'warn' }
+  if (!fire.nextFireAt) return { text: '尚未算出触发时刻', level: 'muted' }
+  const at = new Date(fire.nextFireAt)
+  if (Number.isNaN(at.getTime())) return { text: fire.nextFireAt, level: 'muted' }
+  if (at.getTime() <= Date.now()) {
+    return { text: `${formatInstant(fire.nextFireAt, tz)} · 已过`, level: 'muted' }
+  }
+  return { text: formatInstant(fire.nextFireAt, tz), level: 'ok' }
+}
+
 /** 人类可读的文件大小。 */
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`

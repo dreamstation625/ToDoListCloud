@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -17,8 +18,10 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/dependency"
 	"github.com/dreamstation625/ToDoListCloud/internal/event"
 	"github.com/dreamstation625/ToDoListCloud/internal/myday"
+	"github.com/dreamstation625/ToDoListCloud/internal/notify"
 	"github.com/dreamstation625/ToDoListCloud/internal/project"
 	"github.com/dreamstation625/ToDoListCloud/internal/recurrence"
+	"github.com/dreamstation625/ToDoListCloud/internal/reminder"
 	"github.com/dreamstation625/ToDoListCloud/internal/task"
 	"github.com/dreamstation625/ToDoListCloud/internal/view"
 	"github.com/dreamstation625/ToDoListCloud/web"
@@ -38,6 +41,8 @@ type Server struct {
 	events      *event.Store
 	deps        *dependency.Store
 	series      *recurrence.Store
+	reminders   *reminder.Store
+	notify      *notify.Config
 	converter   convert.Converter
 	start       time.Time
 	build       BuildInfo
@@ -106,7 +111,20 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		return t.ID, nil
 	})
 
-	return &Server{
+	// 通知渠道。装配失败（例如 VAPID 密钥写不下去）不让实例起不来：
+	// notify.Build 内部已把密钥失败降级为「push 不可用」，
+	// 另外五个渠道与整个待办功能仍然可用。
+	notif := notify.Build(notify.Options{
+		Pools:     pools,
+		ConfigDir: cfg.DataDir,
+		Subject:   vapidSubject(cfg),
+	})
+	if notif.VAPIDErr != nil {
+		log.Warn("浏览器推送密钥不可用，Web Push 渠道将被跳过",
+			"error", notif.VAPIDErr)
+	}
+
+	s := &Server{
 		cfg:   cfg,
 		pools: pools,
 		log:   log,
@@ -123,10 +141,35 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		events:      event.NewStore(pools),
 		deps:        deps,
 		series:      series,
+		reminders:   reminder.NewStore(pools),
+		notify:      notif,
 		converter:   newConverter(cfg, log),
 		start:       time.Now(),
 		build:       build,
 	}
+	s.attachReminderHook()
+	return s
+}
+
+// attachReminderHook 把提醒重排接到任务存储上。
+//
+// 必须在返回 Server 之前调用：任务的 Create / Update / transition / Delete
+// 都会在事务里查这个钩子，没接上就等于「改期之后提醒还是按旧时刻响」。
+func (s *Server) attachReminderHook() {
+	s.tasks.SetReminderHook(func(tx *sql.Tx, t task.Task, closed bool) (int, error) {
+		return s.reminders.ResyncInTx(tx, resourceOfTask(t), closed)
+	})
+}
+
+// vapidSubject 生成 VAPID 的联系地址。
+//
+// 优先用外部地址（推送服务在判定滥用时会给这个地址发信），
+// 没配时退回一个 mailto 占位——苹果的推送服务会校验 sub 非空。
+func vapidSubject(cfg config.Config) string {
+	if cfg.PublicURL != "" {
+		return cfg.PublicURL
+	}
+	return "mailto:admin@localhost"
 }
 
 // newConverter 决定用哪个 Office 转换器。
@@ -241,6 +284,40 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/attachments/{id}", s.requireAuth(s.handleDownloadAttachment))
 	mux.HandleFunc("GET /api/v1/attachments/{id}/preview", s.requireAuth(s.handlePreviewAttachment))
 	mux.HandleFunc("DELETE /api/v1/attachments/{id}", s.requireAuth(s.handleDeleteAttachment))
+
+	// 提醒规则。规则挂在任务上；日程的提醒走同一个存储但目前不开放
+	// HTTP（V1 的界面只给任务配提醒，日程提醒在领域层已支持）。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/reminders", s.requireAuth(s.handleListReminders))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reminders", s.requireAuth(s.handleCreateReminder))
+	// 发送历史与规则分开：前者只读，用于回答「这条提醒为什么没发」。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/reminder-jobs", s.requireAuth(s.handleReminderJobs))
+	mux.HandleFunc("PATCH /api/v1/reminders/{id}", s.requireAuth(s.handlePatchReminder))
+	mux.HandleFunc("DELETE /api/v1/reminders/{id}", s.requireAuth(s.handleDeleteReminder))
+	mux.HandleFunc("POST /api/v1/reminders/{id}/snooze", s.requireAuth(s.handleSnoozeReminder))
+
+	// 通知中心。已读操作分单条与全部：界面上「全部标已读」是最高频的。
+	mux.HandleFunc("GET /api/v1/notifications", s.requireAuth(s.handleListNotifications))
+	mux.HandleFunc("POST /api/v1/notifications/read-all", s.requireAuth(s.handleMarkAllNotificationsRead))
+	mux.HandleFunc("POST /api/v1/notifications/{id}/read", s.requireAuth(s.handleMarkNotificationRead))
+
+	// 渠道配置。测试投递是 POST 到固定子路径，不对 /channels 做
+	// 特殊分支——「用 POST 表示动作」与本项目其它端点一致。
+	mux.HandleFunc("GET /api/v1/channels", s.requireAuth(s.handleListChannels))
+	mux.HandleFunc("POST /api/v1/channels", s.requireAuth(s.handleCreateChannel))
+	mux.HandleFunc("POST /api/v1/channels/test", s.requireAuth(s.handleTestChannel))
+	mux.HandleFunc("PATCH /api/v1/channels/{id}", s.requireAuth(s.handlePatchChannel))
+	mux.HandleFunc("DELETE /api/v1/channels/{id}", s.requireAuth(s.handleDeleteChannel))
+
+	// Web Push。公钥、订阅与设备列表。
+	mux.HandleFunc("GET /api/v1/push/public-key", s.requireAuth(s.handlePushPublicKey))
+	mux.HandleFunc("POST /api/v1/push/subscriptions", s.requireAuth(s.handleSubscribePush))
+	mux.HandleFunc("GET /api/v1/push/subscriptions", s.requireAuth(s.handleListPushSubscriptions))
+	mux.HandleFunc("DELETE /api/v1/push/subscriptions", s.requireAuth(s.handleUnsubscribePush))
+
+	// 逾期催办。任务上开关与时刻，项目上渠道。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/nudge", s.requireAuth(s.handleGetTaskNudge))
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}/nudge", s.requireAuth(s.handlePatchTaskNudge))
+	mux.HandleFunc("PATCH /api/v1/projects/{id}/nudge", s.requireAuth(s.handlePatchProjectNudge))
 
 	// 静态资源与单页应用回退。
 	mux.Handle("GET /", s.staticHandler())

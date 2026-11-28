@@ -15,13 +15,16 @@
 import { computed, ref, watch } from 'vue'
 import MarkdownEditor from '@/components/MarkdownEditor.vue'
 import AttachmentPanel from '@/components/AttachmentPanel.vue'
+import ReminderPanel from '@/components/ReminderPanel.vue'
 import { api } from '@/lib/api'
 import { formatPlan } from '@/lib/datetime'
 import {
+  CHANNEL_LABEL,
   STATUS_LABEL,
   attachmentRef,
   isOpen,
   type Attachment,
+  type NudgeSetting,
   type ProjectNode,
   type Task,
   type TaskStatus,
@@ -88,9 +91,42 @@ watch(
     err.value = ''
     okHint.value = ''
     void loadAttachments()
+    void loadNudge()
   },
   { immediate: true },
 )
+
+/* ---- 逾期催办 ----
+   催办是「每天到点还没完成就催一次」，与提醒规则是两套东西：
+   提醒是「这次任务的一次性通知」，催办是「逾期后的持续加压」。
+   界面上因此分开——合成一个开关会让用户以为「关掉催办就不会再有
+   任何提醒」。 */
+const nudge = ref<NudgeSetting | null>(null)
+const nudgeBusy = ref(false)
+const nudgeErr = ref('')
+
+async function loadNudge() {
+  nudgeErr.value = ''
+  try {
+    nudge.value = await api.get<NudgeSetting>(`/api/v1/tasks/${props.task.id}/nudge`)
+  } catch {
+    // 催办信息拉不到不影响主流程，静默降级为不显示。
+    nudge.value = null
+  }
+}
+
+async function patchNudge(patch: { enabled?: boolean; local?: string }) {
+  if (nudgeBusy.value) return
+  nudgeBusy.value = true
+  nudgeErr.value = ''
+  try {
+    nudge.value = await api.patch<NudgeSetting>(`/api/v1/tasks/${props.task.id}/nudge`, patch)
+  } catch (e) {
+    nudgeErr.value = e instanceof Error ? e.message : '催办设置保存失败'
+  } finally {
+    nudgeBusy.value = false
+  }
+}
 
 /** 编辑器上传/粘贴成功后刷新附件区。 */
 function onAttached() {
@@ -333,6 +369,49 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
           </div>
         </div>
       </div>
+
+      <!-- 提醒与催办放在属性区之外：它们不是「这条任务的坐标」，
+           而是「它要怎么打扰你」，是两个不同的问题。 -->
+      <div class="notify-block">
+        <ReminderPanel :task-id="props.task.id" :closed="done" />
+
+        <div v-if="nudge" class="nudge">
+          <div class="nudge-head">
+            <span class="field-label">逾期催办</span>
+            <label class="switch">
+              <input
+                type="checkbox"
+                :checked="nudge.enabled"
+                :disabled="nudgeBusy"
+                @change="patchNudge({ enabled: ($event.target as HTMLInputElement).checked })"
+              />
+              <span class="track" aria-hidden="true"><span class="knob" /></span>
+              <span class="switch-text">{{ nudge.enabled ? '已开启' : '未开启' }}</span>
+            </label>
+          </div>
+
+          <div v-if="nudge.enabled" class="nudge-body">
+            <label class="inline-field">
+              <span>每天</span>
+              <input
+                class="input time-input"
+                type="time"
+                :value="nudge.local"
+                :disabled="nudgeBusy"
+                @change="patchNudge({ local: ($event.target as HTMLInputElement).value })"
+              />
+              <span>之后催一次</span>
+            </label>
+            <!-- 「实际会发到哪」必须显示：项目没配渠道时是回退站内，
+                 不是不发。不写清楚会被理解成「没配渠道所以不催了」。 -->
+            <p class="hint">
+              发到：{{ nudge.effectiveChannels.map((c) => CHANNEL_LABEL[c] ?? c).join('、')
+              }}<template v-if="!nudge.channels.length">（默认，项目未单独配置）</template>
+            </p>
+          </div>
+          <p v-if="nudgeErr" class="hint err-text">{{ nudgeErr }}</p>
+        </div>
+      </div>
     </div>
 
     <!-- 底部操作栏固定：正文再长也不用滚回来找保存 -->
@@ -566,6 +645,107 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
   margin: 0;
   color: var(--text-faint);
   font-size: var(--fs-xs);
+}
+
+/* 提醒与催办：浅底分组，与属性区同一种容器，但内部结构完全不同 */
+.notify-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
+  background: var(--bg-subtle);
+  border-radius: var(--radius);
+}
+
+.nudge {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--hairline);
+}
+
+.nudge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+/* 开关用自绘的轨道 + 滑块：原生 checkbox 在各平台上的样子差异太大，
+   而这一处需要它看起来像个「设置项」而不是「勾选框」 */
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.track {
+  position: relative;
+  display: block;
+  width: 30px;
+  height: 17px;
+  background: var(--border-strong);
+  border-radius: var(--radius-full);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--dur) var(--ease-spring);
+}
+
+.switch input:checked + .track {
+  background: var(--accent);
+}
+
+.switch input:checked + .track .knob {
+  transform: translateX(13px);
+}
+
+.switch input:focus-visible + .track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.switch-text {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.nudge-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.inline-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.time-input {
+  width: auto;
+  padding: 4px 8px;
+  font-size: var(--fs-sm);
 }
 
 .err-text {

@@ -6,6 +6,7 @@
  * 把项目树和列表放在同一屏里就不必来回跳页面。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
 import ProjectTree from '@/components/ProjectTree.vue'
 import QuickAdd from '@/components/QuickAdd.vue'
@@ -20,6 +21,8 @@ import { useWorkbenchStore } from '@/stores/workbench'
 
 const wb = useWorkbenchStore()
 const views = useViewsStore()
+const route = useRoute()
+const router = useRouter()
 
 const selected = ref<Task | null>(null)
 const activeViewID = ref('')
@@ -51,7 +54,42 @@ const headingTitle = computed(() => {
 onMounted(async () => {
   await Promise.all([wb.loadProjects(), views.load()])
   await wb.loadTasks()
+  await openFromQuery()
 })
+
+/**
+ * 认领 `?task=<id>`。
+ *
+ * 通知中心与 Web Push 的通知都靠这个参数跳回来。用查询参数而不是
+ * 全局状态，是因为用户可能从来没打开过工作台——他从推送点进来时，
+ * 工作台是「被新建」的，没有机会接收任何外部塞进去的选中项。
+ *
+ * 认领后立刻把参数抹掉（replace 而不是 push）：不抹的话，用户关掉
+ * 详情面板再刷新页面，那个任务又自己弹出来了。
+ */
+async function openFromQuery() {
+  const id = typeof route.query.task === 'string' ? route.query.task : ''
+  if (!id) return
+  try {
+    // 不能只从 wb.tasks 里找：那条任务可能不满足当前筛选条件
+    // （例如已完成的任务，而列表在筛未完成），直接取一遍最稳。
+    const t = await api.get<Task>(`/api/v1/tasks/${id}`)
+    selected.value = t
+  } catch {
+    // 任务已被删除或进了回收站：安静地什么都不做，比弹个错误好。
+  }
+  const rest = { ...route.query }
+  delete rest.task
+  await router.replace({ name: 'tasks', query: rest })
+}
+
+/** 同一页内再次从通知跳过来时，onMounted 不会再跑，靠这个 watch 接手。 */
+watch(
+  () => route.query.task,
+  (id) => {
+    if (id) void openFromQuery()
+  },
+)
 
 function onFilterChange(next: ViewFilter) {
   wb.setFilter(next)
