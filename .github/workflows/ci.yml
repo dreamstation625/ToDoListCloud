@@ -127,4 +127,8 @@ jobs:
           #   2. KEEP 恒 >= 1，永远会留下最近若干条，workflow 不会消失。
           # 附带好处：Prune Runs 那个 workflow 自己的记录也在这里被回收。
           SELF_ID: ""
+          # 把「本次运行」告诉脚本：它此刻还是 in_progress，不在已完成列表里，
+          # 跑完会多出一条。不显式扣掉这个名额的话，KEEP=10 最终会剩 11 条。
+          # 只传 RUN_ID 即可，脚本会反查它挂在哪个 workflow 上。
+          RUN_ID: ${{ github.run_id }}
         run: python3 scripts/prune-actions-runs.py

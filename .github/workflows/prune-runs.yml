@@ -64,6 +64,9 @@ jobs:
           # 由脚本回落到默认值。空字符串必须显式判空，否则会覆盖成空。
           KEEP: ${{ inputs.keep }}
           DRY_RUN: ${{ inputs.dry_run }}
+          # 同 ci.yml：本次运行还没结束，得显式占掉一个保留名额，
+          # 否则 KEEP 最终会变成 KEEP+1 条。
+          RUN_ID: ${{ github.run_id }}
         run: |
           # inputs.* 在没有手动输入时是空字符串，不能直接当作 0 或默认值，
           # 在这里补成默认值再交给脚本。

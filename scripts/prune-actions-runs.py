@@ -9,6 +9,10 @@ GitHub 没有「保留最近 N 条运行记录」的开关：retention-days 控�
   - 排除自身 workflow，否则清理任务会把自己删到消失，再也无法运行。
     它自己的记录靠后续运行自然回收。
   - 只处理 state=active 的 workflow，停用的 workflow 不会有新记录。
+  - 「本次正在运行的那一条」不算进保留额度。清理跑的时候它还是
+    in_progress，被 status=completed 过滤掉了，等它结束就会多出一条，
+    于是看到的是 KEEP+1 条。这里用 RUN_ID 把本次运行显式放进保留区，
+    让 KEEP 的语义是「清理后最终剩下多少条」，而不是「删掉几条」。
 
 环境变量：
   GH_TOKEN 具备 actions:write 的令牌（workflow 里用 github.token 即可）
@@ -17,6 +21,10 @@ GitHub 没有「保留最近 N 条运行记录」的开关：retention-days 控�
   SELF_ID  自身 workflow 的文件名（不含 .github/workflows/ 与 .yml），
            例如 prune-runs。用文件名而非 name 字段，因为 name 在发生过
            解析失败的记录里会变成文件路径。
+  SELF_WORKFLOW_ID
+           调用方 workflow 对应的 API id。设了它且给了 RUN_ID 时，
+           会确认 RUN_ID 确实属于该 workflow，才把它算进保留额度。
+  RUN_ID   当前正在运行的那次 run id（workflow 里用 github.run_id）。
   DRY_RUN  设为 1 时只打印计划，不实际删除
   GITHUB_STEP_SUMMARY
            存在时把结果追加成 Markdown 摘要，在 Actions 页面直接可见
@@ -80,16 +88,27 @@ def is_self(workflow: dict, self_id: str) -> bool:
     return name == self_id or name == want_path or path == want_path
 
 
-def list_stale_runs(repo: str, wf_id: int, keep: int, token: str) -> tuple[list[dict], int]:
+def list_stale_runs(
+    repo: str,
+    wf_id: int,
+    keep: int,
+    token: str,
+    self_run_in_this_wf: bool = False,
+) -> tuple[list[dict], int]:
     """取某个 workflow 里应当删除的运行记录，返回 (待删列表, 已完成总数)。
 
-    只翻需要的页：前 keep 条是保留区，从第 keep 条开始往后都是待删的，
+    self_run_in_this_wf 为 True 表示「本次正在运行的 run 属于这个 workflow」，
+    那它已经占掉一个保留名额，因此这里少留一条，合计仍是 keep 条。
+
+    只翻需要的页：前 (keep - 本次占位) 条是保留区，往后都是待删的，
     因此最多翻到第 (keep+COUNT_LIMIT) 条就够，不必把整部历史遍历一遍。
     """
     stale: list[dict] = []
     total_completed = 0
     page = 1
     per_page = 100
+    # 保留区里能放多少条「已完成的」。本次运行占掉一个名额。
+    keep_completed = max(0, keep - 1) if self_run_in_this_wf else keep
 
     while True:
         code, data = api(
@@ -107,17 +126,17 @@ def list_stale_runs(repo: str, wf_id: int, keep: int, token: str) -> tuple[list[
         if not items:
             break
 
-        # 接口按创建时间倒序返回，前 keep 条保留。
+        # 接口按创建时间倒序返回，前 keep_completed 条保留。
         page_stale = [
             r
-            for r in items[keep:]
+            for r in items[keep_completed:]
             # 双保险：即便 status 筛选参数失效，也不碰没跑完的。
             if r.get("status") == "completed"
         ]
         # 按剩余额度切片，保证返回总数严格不超过 COUNT_LIMIT，
         # 不要先整页塞进来再判断，否则会超出上限最多一整页。
         stale.extend(page_stale[: max(0, COUNT_LIMIT - len(stale))])
-        keep = 0  # 后续页全部属于待删区
+        keep_completed = 0  # 后续页全部属于待删区
 
         if len(stale) >= COUNT_LIMIT:
             break
@@ -147,6 +166,16 @@ def main() -> int:
     self_id = os.environ.get("SELF_ID", "").strip()
     dry_run = os.environ.get("DRY_RUN", "") == "1"
 
+    # 「本次正在运行的那一条」：清理跑的时候它还是 in_progress，不在
+    # status=completed 的结果里，但跑完就会多一条。若不额外扣掉这个名额，
+    # KEEP 实际会变成 KEEP+1。用 RUN_ID 定位它，并确认它确实挂在
+    # SELF_WORKFLOW_ID 上，避免误扣别的工作流名额。
+    try:
+        self_run_id = int(os.environ.get("RUN_ID", "") or 0)
+    except ValueError:
+        self_run_id = 0
+    self_wf_id = os.environ.get("SELF_WORKFLOW_ID", "").strip()
+
     if not token:
         print("错误: 缺少环境变量 GH_TOKEN", file=sys.stderr)
         return 2
@@ -174,6 +203,18 @@ def main() -> int:
         if wf.get("state") == "active" and not is_self(wf, self_id)
     ]
 
+    # 定位本次运行所属的 workflow：优先用显式传入的 id，没传就按 run id 反查。
+    current_wf_id: int | None = None
+    if self_run_id:
+        if self_wf_id.isdigit():
+            current_wf_id = int(self_wf_id)
+        else:
+            code, run_info = api("GET", f"/repos/{repo}/actions/runs/{self_run_id}", token)
+            if code == 200 and isinstance(run_info, dict):
+                current_wf_id = run_info.get("workflow_id")
+        if current_wf_id:
+            print(f"本次运行 {self_run_id} 属于 workflow {current_wf_id}，已计入保留名额")
+
     if not targets:
         print("没有需要清理的 workflow")
         return 0
@@ -187,7 +228,13 @@ def main() -> int:
         wf_id = wf["id"]
         name = wf.get("name") or str(wf_id)
 
-        stale, total_completed = list_stale_runs(repo, wf_id, keep, token)
+        stale, total_completed = list_stale_runs(
+            repo,
+            wf_id,
+            keep,
+            token,
+            self_run_in_this_wf=(current_wf_id == wf_id),
+        )
 
         if not stale:
             print(f"{name}: 无需清理（已完成 {total_completed} 条）")
