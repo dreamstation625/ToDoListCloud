@@ -40,7 +40,18 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== 构建镜像（首次会拉 LibreOffice，约需几分钟）=="
-docker build -f Dockerfile.office -t "$IMAGE" . || fail "镜像构建失败"
+# SKIP_BUILD=1 时直接用已有镜像。
+#
+# 需要这一条的实际场景：Alpine 官方源在某些网络下极慢（实测 8 秒才拿到
+# APKINDEX，装完 284 个包要十几分钟），本地往往先用换源的临时 Dockerfile
+# 建好一次，之后只想反复跑断言。每次都重建既慢又让「验证」变成「等下载」。
+if [ "${SKIP_BUILD:-0}" = "1" ]; then
+  docker image inspect "$IMAGE" >/dev/null 2>&1 \
+    || fail "SKIP_BUILD=1 但镜像 $IMAGE 不存在；先不带 SKIP_BUILD 跑一次"
+  echo "跳过构建，使用已有镜像 $IMAGE"
+else
+  docker build -f Dockerfile.office -t "$IMAGE" . || fail "镜像构建失败"
+fi
 
 echo
 echo "== 启动容器 =="
@@ -63,7 +74,15 @@ if ! curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/healthz"; then
 fi
 
 echo "== 初始化账号 =="
-docker exec "$CONTAINER" ./todolistcloud init-user -username owner -password 'TestPassw0rd!' \
+# 用绝对路径，不写 `./todolistcloud`。
+#
+# 镜像的 WORKDIR 是 /data（数据卷），二进制在 /usr/local/bin——
+# 写相对路径会得到
+#   OCI runtime exec failed: exec: "./todolistcloud": stat ./todolistcloud:
+#   no such file or directory
+# 错误信息看着像镜像里没装二进制，实际只是工作目录不对。
+docker exec "$CONTAINER" /usr/local/bin/todolistcloud init-user \
+  -username owner -password 'TestPassw0rd!' \
   || fail "初始化账号失败"
 
 echo
@@ -107,7 +126,17 @@ fi
 
 echo
 echo "== 容器错误日志 =="
-if docker logs "$CONTAINER" 2>&1 | grep -iE '"level":"ERROR"|panic' | head -20; then
+# 先取到变量里再判断，不要直接 `if grep ... | head`。
+#
+# `head` 会提前关闭管道，grep 收到 EPIPE 后以非零退出——于是**即使日志
+# 里真有错误**，`if` 也可能走进 else 分支，把错误当成"无错误"。
+# 反过来，`grep` 零匹配本身也返回 1，这时 `if` 进 else、打印"（无错误）"，
+# 看着是对的——但只要中间有 head，管道的退出码取的是最后一个命令，
+# 判断依据就变得不可靠了。
+# 这里用命令替换把输出抓住，再用 `[ -n ]` 判断，语义明确。
+errlog=$(docker logs "$CONTAINER" 2>&1 | grep -iE '"level":"ERROR"|panic' | head -20 || true)
+if [ -n "$errlog" ]; then
+  echo "$errlog"
   rc=1
 else
   echo "（无错误）"

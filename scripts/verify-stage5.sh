@@ -21,6 +21,23 @@
 # 永远是真投递**，不依赖任何外部账号。
 set -u
 
+# 解释器名不能写死 `python`。
+#
+# Debian 12 / Ubuntu 22.04 起，`python` 这个别名已随 PEP 394 被各发行版
+# 移除，只有 `python3`。而本脚本里大量 `python -c` / `python - <<PY`
+# 的末尾都跟着 `2>/dev/null`——命令不存在时的 "command not found" 被
+# 一起吞掉，于是 JSON 解析静默返回空串：
+#
+#   取不到 id → 路径变成 /api/v1/tasks//attachments → 服务端 307 规范化
+#   → 后续每条断言都红，报出来的是「路由坏了」「鉴权坏了」。
+#
+# 在 Linux 目标机上跑全量复测时实测踩到，一次红了 30 条。
+PY_BIN=$(command -v python3 || command -v python || true)
+if [ -z "$PY_BIN" ]; then
+  echo "需要 python3（用来解析 JSON 响应）；没找到。" >&2
+  exit 1
+fi
+
 BIN=${BIN:-build/tdc.exe}
 DATA=${DATA:-/tmp/tdc-stage5}
 PORT=${PORT:-18095}
@@ -83,7 +100,7 @@ TODOLIST_DATA_DIR="$DATA" "$BIN" init-user -username "$USER_NAME" -password "$PA
 #
 # 用 python 起而不是 nc：需要回 200 + JSON，钉钉/飞书的业务错误判定
 # 会看响应体，回空体在飞书分支上会被当作「地址指错了地方」。
-python - "$HOOK_PORT" "$HOOK_LOG" <<'PY' &
+"$PY_BIN" - "$HOOK_PORT" "$HOOK_LOG" <<'PY' &
 import http.server, json, sys
 
 port = int(sys.argv[1])
@@ -172,7 +189,7 @@ apijson() {
 }
 # jget <json> <python 表达式，变量名 d>
 jget() {
-  python -c "
+  "$PY_BIN" -c "
 import json,sys
 d=json.loads(sys.stdin.read() or '{}')
 try:
@@ -194,7 +211,7 @@ else:
 # 在 `if` 里被当成 false——断言于是既不通过也不失败，静默失去意义。
 # 输出必须是纯数字，取不到就明确给 0。
 hookcount() {
-  python - "$DATA" <<'PY'
+  "$PY_BIN" - "$DATA" <<'PY'
 import io, os, sys
 path = os.path.join(sys.argv[1], 'hook.log')
 n = 0
@@ -206,7 +223,7 @@ PY
 }
 # 把一段 JSON 字符串化，供拼进请求体。
 jstr() {
-  python -c "import json,sys;print(json.dumps(sys.argv[1]))" "$1"
+  "$PY_BIN" -c "import json,sys;print(json.dumps(sys.argv[1]))" "$1"
 }
 
 # ---- 准备：项目 ----
@@ -219,7 +236,7 @@ fi
 
 # 本地时区的「今天 + n 天」，日期精度。
 dayplus() {
-  python -c "
+  "$PY_BIN" -c "
 from datetime import date, timedelta
 print((date.today() + timedelta(days=$1)).isoformat())"
 }
@@ -339,7 +356,7 @@ esac
 #
 # 建在同一条任务上，用完立刻删掉：它会在 2 分钟后自己响，
 # 留着会让后面的「完成后无待发作业」多算一条、也浪费一轮投递。
-AT=$(python -c "
+AT=$("$PY_BIN" -c "
 from datetime import datetime, timedelta, timezone
 print((datetime.now(timezone.utc) + timedelta(hours=6)).strftime('%Y-%m-%dT%H:%M:%SZ'))")
 r3=$(apijson -X POST "$BASE/api/v1/tasks/$T1_ID/reminders" -d "{
@@ -445,7 +462,7 @@ echo "== 真实投递：站内 + Webhook =="
 T4=$(apijson -X POST "$BASE/api/v1/tasks" -d "{
   \"projectId\":\"$PROJECT_ID\",\"title\":\"一分钟前该响的提醒\"}")
 T4_ID=$(jget "$T4" "d['id']")
-AT_PAST=$(python -c "
+AT_PAST=$("$PY_BIN" -c "
 from datetime import datetime, timedelta, timezone
 print((datetime.now(timezone.utc) - timedelta(minutes=1)).strftime('%Y-%m-%dT%H:%M:%SZ'))")
 apijson -X POST "$BASE/api/v1/tasks/$T4_ID/reminders" -d "{
@@ -472,7 +489,7 @@ expect_eq "通知带 resourceId 可跳回任务" "$T4_ID" \
 # webhook 渠道也要收到**这一条**。
 # 断言必须按内容判，不能只数条数：前面的渠道测试已经往同一个接收端
 # 发过一条，计数断言会在「提醒根本没发出去」时照样通过。
-hookgot=$(python - "$DATA" "一分钟前该响的提醒" <<'PY'
+hookgot=$("$PY_BIN" - "$DATA" "一分钟前该响的提醒" <<'PY'
 import io, json, os, sys
 path = os.path.join(sys.argv[1], 'hook.log')
 want = sys.argv[2]
@@ -565,10 +582,10 @@ expect_eq "未知催办渠道被拒" "request.invalid_argument" "$(jget "$pnbad"
 # （站内 + webhook 各一条，与项目配置的两个渠道对应），验证「投递链」。
 # 定时器本身由 internal/dispatch 的单元测试覆盖
 # （TestNudgeSendsOncePerDay / TestNudgeNoChannelFallsBackToInApp 等）。
-KEY=$(python -c "
+KEY=$("$PY_BIN" -c "
 import datetime
 print('nudge\x1f$T3_ID\x1f' + datetime.datetime.utcnow().strftime('%Y-%m-%d') + '\x1finapp')")
-python - "$DATA" "$T3_ID" <<'PY'
+"$PY_BIN" - "$DATA" "$T3_ID" <<'PY'
 import os, sqlite3, sys
 
 db = os.path.join(sys.argv[1], 'app.sqlite')
@@ -598,7 +615,7 @@ done
 nudgenotif=$(api "$BASE/api/v1/notifications?limit=100")
 expect_eq "催办的站内通知已投递" "true" \
   "$(jget "$nudgenotif" "any(i['title']=='拖延的任务' for i in d['items'])")"
-nudgehook=$(python - "$DATA" "拖延的任务" <<'PY'
+nudgehook=$("$PY_BIN" - "$DATA" "拖延的任务" <<'PY'
 import io, json, os, sys
 path = os.path.join(sys.argv[1], 'hook.log')
 hit = 0
@@ -620,7 +637,7 @@ else
 fi
 
 # 一天只催一次：同一去重键再插一次不该产生第二条。
-dupn=$(python - "$DATA" "$T3_ID" <<'PY'
+dupn=$("$PY_BIN" - "$DATA" "$T3_ID" <<'PY'
 import os, sqlite3, sys
 db = os.path.join(sys.argv[1], 'app.sqlite')
 tid = sys.argv[2]
@@ -639,7 +656,7 @@ expect_eq "同一天同一渠道只有一条催办作业" "1" "$dupn"
 # 这里新插一条「明天才发」的催办作业，而不是复用上面那两条：
 # 那两条已经投递成 sent 了，拿它们判断「没有待发作业」永远是通过的，
 # 断言会静默失去意义。把火时刻放在未来，它才真的处于 pending。
-python - "$DATA" "$T3_ID" <<'PY'
+"$PY_BIN" - "$DATA" "$T3_ID" <<'PY'
 import os, sqlite3, sys
 
 db = os.path.join(sys.argv[1], 'app.sqlite')
@@ -659,7 +676,7 @@ con.commit()
 con.close()
 PY
 apijson -X PATCH "$BASE/api/v1/tasks/$T3_ID/nudge" -d '{"enabled":false}' >/dev/null
-offstate=$(python - "$DATA" <<'PY'
+offstate=$("$PY_BIN" - "$DATA" <<'PY'
 import os, sqlite3, sys
 db = os.path.join(sys.argv[1], 'app.sqlite')
 con = sqlite3.connect(db)
@@ -674,7 +691,7 @@ expect_eq "关闭催办后待发催办作业被作废" "canceled" "$offstate"
 # 催办作业的 reminder_id 是 NULL，而改期用的作废函数刻意跳过这类行，
 # 「关闭资源」若沿用它，取消任务后队列里那条催办照样会发出去。
 apijson -X PATCH "$BASE/api/v1/tasks/$T3_ID/nudge" -d '{"enabled":true}' >/dev/null
-python - "$DATA" "$T3_ID" <<'PY'
+"$PY_BIN" - "$DATA" "$T3_ID" <<'PY'
 import os, sqlite3, sys
 db = os.path.join(sys.argv[1], 'app.sqlite')
 tid = sys.argv[2]
@@ -693,7 +710,7 @@ con.commit()
 con.close()
 PY
 apijson -X POST "$BASE/api/v1/tasks/$T3_ID/cancel" >/dev/null
-canceled=$(python - "$DATA" <<'PY'
+canceled=$("$PY_BIN" - "$DATA" <<'PY'
 import os, sqlite3, sys
 db = os.path.join(sys.argv[1], 'app.sqlite')
 con = sqlite3.connect(db)
@@ -710,7 +727,7 @@ echo "== 关停恢复（AC-08 的「关停恢复」） =="
 # 造一条「火时刻在过去 10 分钟」的作业，重启后应在 maxLate（6 小时）内补发。
 # 停机期间到期的提醒不能直接丢——「昨晚关机今早开机收到昨天下午的提醒」
 # 比「永远收不到」好得多。
-python - "$DATA" "$T1_ID" <<'PY'
+"$PY_BIN" - "$DATA" "$T1_ID" <<'PY'
 import os, sqlite3, sys
 db = os.path.join(sys.argv[1], 'app.sqlite')
 tid = sys.argv[2]
@@ -842,7 +859,7 @@ done
 # 钉钉/飞书即使 HTTP 200 也可能返回业务错误。这条单元测试已覆盖
 # （TestCheckBusinessError），这里用本地接收端验一次「假成功」不会发生：
 # 让接收端回 errcode 非 0，渠道必须判失败。
-python - "$HOOK_PORT" "$DATA" <<'PY' &
+"$PY_BIN" - "$HOOK_PORT" "$DATA" <<'PY' &
 import http.server, sys
 port = int(sys.argv[1]) + 1
 

@@ -7,6 +7,23 @@
 # 事实符合需求」，而不是「我写的 SQL 能跑通」。
 set -u
 
+# 解释器名不能写死 `python`。
+#
+# Debian 12 / Ubuntu 22.04 起，`python` 这个别名已随 PEP 394 被各发行版
+# 移除，只有 `python3`。而本脚本里大量 `python -c` / `python - <<PY`
+# 的末尾都跟着 `2>/dev/null`——命令不存在时的 "command not found" 被
+# 一起吞掉，于是 JSON 解析静默返回空串：
+#
+#   取不到 id → 路径变成 /api/v1/tasks//attachments → 服务端 307 规范化
+#   → 后续每条断言都红，报出来的是「路由坏了」「鉴权坏了」。
+#
+# 在 Linux 目标机上跑全量复测时实测踩到，一次红了 30 条。
+PY_BIN=$(command -v python3 || command -v python || true)
+if [ -z "$PY_BIN" ]; then
+  echo "需要 python3（用来解析 JSON 响应）；没找到。" >&2
+  exit 1
+fi
+
 BIN=${BIN:-build/tdc.exe}
 DATA=${DATA:-/tmp/tdc-stage4}
 PORT=${PORT:-18094}
@@ -87,7 +104,7 @@ apijson() {
 }
 # jget <json> <python 表达式，变量名 d>
 jget() {
-  python -c "
+  "$PY_BIN" -c "
 import json,sys
 d=json.loads(sys.stdin.read() or '{}')
 try:
@@ -294,7 +311,7 @@ echo "== AC-07 重复 =="
 # --- 每周指定星期 ---
 r_weekly='{"kind":"weekly","weekdays":[1,3,5]}'
 pv=$(apijson -X POST "$BASE/api/v1/recurrence-series/preview" -d "{
-  \"rule\":$(python -c "import json,sys;print(json.dumps('$r_weekly'))"),
+  \"rule\":$("$PY_BIN" -c "import json,sys;print(json.dumps('$r_weekly'))"),
   \"timeZone\":\"Asia/Shanghai\",\"anchorAt\":\"2026-11-27\",
   \"from\":\"2026-11-23\",\"to\":\"2026-12-07\"
 }")
@@ -307,7 +324,7 @@ expect_eq "首次发生落在周五 11-27" "2026-11-27" \
 # --- 每月最后一个工作日 ---
 r_last='{"kind":"monthly_last_weekday"}'
 pv2=$(apijson -X POST "$BASE/api/v1/recurrence-series/preview" -d "{
-  \"rule\":$(python -c "import json,sys;print(json.dumps('$r_last'))"),
+  \"rule\":$("$PY_BIN" -c "import json,sys;print(json.dumps('$r_last'))"),
   \"timeZone\":\"Asia/Shanghai\",\"anchorAt\":\"2026-11-27\",
   \"from\":\"2026-11-01\",\"to\":\"2027-02-01\"
 }")
@@ -324,7 +341,7 @@ expect_eq "1 月最后工作日为 01-29" "2027-01-29" \
 # --- 结束日期 ---
 r_until='{"kind":"daily","interval":1,"until":"2026-11-30"}'
 pv3=$(apijson -X POST "$BASE/api/v1/recurrence-series/preview" -d "{
-  \"rule\":$(python -c "import json,sys;print(json.dumps('$r_until'))"),
+  \"rule\":$("$PY_BIN" -c "import json,sys;print(json.dumps('$r_until'))"),
   \"timeZone\":\"Asia/Shanghai\",\"anchorAt\":\"2026-11-27\",
   \"from\":\"2026-11-01\",\"to\":\"2026-12-31\"
 }")
@@ -334,7 +351,7 @@ expect_eq "结束日期截断在 4 次" "4" "$(jget "$pv3" "len(d['occurrences']
 # --- 完成后重复：不可预览未来 ---
 r_after='{"kind":"after_completion","interval":3,"unit":"day"}'
 pv4=$(apijson -X POST "$BASE/api/v1/recurrence-series/preview" -d "{
-  \"rule\":$(python -c "import json,sys;print(json.dumps('$r_after'))"),
+  \"rule\":$("$PY_BIN" -c "import json,sys;print(json.dumps('$r_after'))"),
   \"timeZone\":\"Asia/Shanghai\",\"anchorAt\":\"2026-11-27\",
   \"from\":\"2026-11-27\",\"to\":\"2027-01-01\"
 }")
@@ -357,7 +374,7 @@ TPL_ID=$(jget "$tpl" "d['id']")
 
 se=$(apijson -X POST "$BASE/api/v1/recurrence-series" -d "{
   \"resourceType\":\"task\",\"resourceId\":\"$TPL_ID\",\"projectId\":\"$PROJECT_ID\",
-  \"rule\":$(python -c "import json,sys;print(json.dumps('$r_weekly'))"),
+  \"rule\":$("$PY_BIN" -c "import json,sys;print(json.dumps('$r_weekly'))"),
   \"timeZone\":\"Asia/Shanghai\",\"anchorAt\":\"2026-11-27\"
 }")
 SE_ID=$(jget "$se" "d['id']")
@@ -403,7 +420,7 @@ tpl2=$(apijson -X POST "$BASE/api/v1/tasks" -d "{
 TPL2_ID=$(jget "$tpl2" "d['id']")
 se2=$(apijson -X POST "$BASE/api/v1/recurrence-series" -d "{
   \"resourceType\":\"task\",\"resourceId\":\"$TPL2_ID\",\"projectId\":\"$PROJECT_ID\",
-  \"rule\":$(python -c "import json,sys;print(json.dumps('$r_after'))"),
+  \"rule\":$("$PY_BIN" -c "import json,sys;print(json.dumps('$r_after'))"),
   \"timeZone\":\"Asia/Shanghai\",\"anchorAt\":\"2026-11-27\"
 }")
 SE2_ID=$(jget "$se2" "d['id']")
@@ -427,7 +444,7 @@ if [ -n "$NEXT_ID" ]; then
   # 需求写的是「下一次取决于实际完成时刻或本地完成日期」。
   # 模板计划在 11-27，但今天是 11-28 才完成，所以下一次是 11-28 + 3 = 12-01。
   # 这里按「完成当天 + 3 天」动态算，避免脚本随执行日期失效。
-  expect_date=$(python -c "
+  expect_date=$("$PY_BIN" -c "
 from datetime import date, timedelta
 print((date.today() + timedelta(days=3)).isoformat())")
   expect_eq "派生实例日期 = 完成日 + 3 天" "$expect_date" \
@@ -445,7 +462,7 @@ tpl3=$(apijson -X POST "$BASE/api/v1/tasks" -d "{
 TPL3_ID=$(jget "$tpl3" "d['id']")
 se3=$(apijson -X POST "$BASE/api/v1/recurrence-series" -d "{
   \"resourceType\":\"task\",\"resourceId\":\"$TPL3_ID\",\"projectId\":\"$PROJECT_ID\",
-  \"rule\":$(python -c "import json,sys;print(json.dumps('$r_after'))"),
+  \"rule\":$("$PY_BIN" -c "import json,sys;print(json.dumps('$r_after'))"),
   \"timeZone\":\"Asia/Shanghai\",\"anchorAt\":\"2026-11-27\"
 }")
 SE3_ID=$(jget "$se3" "d['id']")

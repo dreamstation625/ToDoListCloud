@@ -132,24 +132,17 @@ jobs:
           # 平台后缀，解压后直接 ./todolistcloud serve。
           bash scripts/stage-dist.sh stage "dist/${{ matrix.binary }}" "$PLATFORM"
 
+          # 打包走统一脚本，不用 tar/zip 命令。
+          #
+          # 关键在权限位：tar 会把构建机的 mode 原样抄进归档，而
+          # make-dist-archive.py 对二进制显式写 0o755。CI 跑在 Linux 上
+          # 本来就不会出错，但**本地在 Windows 打的包曾经是 0644** ——
+          # 下载方解压后 Permission denied，而两边用的是两份不同的打包
+          # 逻辑，这种分叉迟早会再出一次。现在只有一处。
           if [ "$PLATFORM" = "windows" ]; then
-            # 用 python 的 zipfile 打 zip，避免额外安装 zip 工具。
-            # 注意 -j 语义：只取文件名、不保留路径，让内容平铺在压缩包根目录。
-            python3 - "stage" "out/todolistcloud-${VERSION}-windows-amd64.zip" <<'PY'
-          import os, sys, zipfile
-
-          src, dst = sys.argv[1], sys.argv[2]
-          with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-              for name in sorted(os.listdir(src)):
-                  p = os.path.join(src, name)
-                  if not os.path.isfile(p):
-                      continue
-                  # 显式给定 arcname：不同平台的 zipfile 对目录前缀处理不一致，
-                  # 依赖它推断会出现 "stage/todolistcloud.exe" 这种包内路径。
-                  z.write(p, name)
-          PY
+            python3 scripts/make-dist-archive.py stage "out/todolistcloud-${VERSION}-windows-amd64.zip"
           else
-            tar -czf "out/todolistcloud-${VERSION}-linux-amd64.tar.gz" -C stage .
+            python3 scripts/make-dist-archive.py stage "out/todolistcloud-${VERSION}-linux-amd64.tar.gz"
           fi
           ls -lh out
 

@@ -248,19 +248,18 @@ if [ "$PACKAGE" -eq 1 ]; then
 
     if [ "$OS" = "windows" ]; then
       PKG="dist/todolistcloud-${PKG_VER}-windows-amd64.zip"
-      python3 - "$STAGE" "$PKG" <<'PY' || die "打 zip 失败"
-import os, sys, zipfile
-src, dst = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-    for name in sorted(os.listdir(src)):
-        p = os.path.join(src, name)
-        if os.path.isfile(p):
-            z.write(p, name)
-PY
     else
       PKG="dist/todolistcloud-${PKG_VER}-linux-amd64.tar.gz"
-      tar -czf "$PKG" -C "$STAGE" . || die "打 tar.gz 失败"
     fi
+
+    # 打包也走统一脚本，不用系统 tar/zip。
+    #
+    # 原因很具体：`tar -czf` 把构建机的权限位原样抄进归档，而 Windows
+    # 上 chmod 是无效的（NTFS 经 Git Bash 不存执行位）。于是这里打出的
+    # Linux 包，二进制是 0644，Linux 用户解压后 `./todolistcloud` 直接
+    # Permission denied——而打包这一步不报任何错。
+    # make-dist-archive.py 显式写 mode=0o755，与构建机无关。
+    python3 scripts/make-dist-archive.py "$STAGE" "$PKG" || die "打包失败（$T）"
 
     rm -rf "$STAGE"
     info "$PKG  ($(ls -lh "$PKG" | awk '{print $5}'))"

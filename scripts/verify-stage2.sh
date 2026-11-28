@@ -4,6 +4,23 @@
 # 「项目汇总」「搜索与列表响应」四项。
 set -u
 
+# 解释器名不能写死 `python`。
+#
+# Debian 12 / Ubuntu 22.04 起，`python` 这个别名已随 PEP 394 被各发行版
+# 移除，只有 `python3`。而本脚本里大量 `python -c` / `python - <<PY`
+# 的末尾都跟着 `2>/dev/null`——命令不存在时的 "command not found" 被
+# 一起吞掉，于是 JSON 解析静默返回空串：
+#
+#   取不到 id → 路径变成 /api/v1/tasks//attachments → 服务端 307 规范化
+#   → 后续每条断言都红，报出来的是「路由坏了」「鉴权坏了」。
+#
+# 在 Linux 目标机上跑全量复测时实测踩到，一次红了 30 条。
+PY_BIN=$(command -v python3 || command -v python || true)
+if [ -z "$PY_BIN" ]; then
+  echo "需要 python3（用来解析 JSON 响应）；没找到。" >&2
+  exit 1
+fi
+
 # BASE / WORK 都必须可被外部覆盖。
 #
 # 原先这两行是写死的（BASE=...:18080、JAR=/tmp/tdc-e2e/cookies.txt），
@@ -55,7 +72,7 @@ body() {
 
 csrf() { sed -n 's/.*tdc_csrf[[:space:]]*//p' "$JAR" 2>/dev/null | tail -1 | tr -d '\r'; }
 
-json() { python -c "import json,sys;d=json.load(sys.stdin);print(json.dumps(d$1,ensure_ascii=False))" 2>/dev/null; }
+json() { "$PY_BIN" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps(d$1,ensure_ascii=False))" 2>/dev/null; }
 
 echo "########## 阶段 2 退出条件验收 ##########"
 
@@ -79,7 +96,7 @@ else
 fi
 
 # 收件箱 id 应与初始化时一致
-inbox_id=$(body GET /api/v1/projects | python -c "
+inbox_id=$(body GET /api/v1/projects | "$PY_BIN" -c "
 import json,sys
 def walk(ns):
     for n in ns:
@@ -143,8 +160,8 @@ c=$(code PATCH "/api/v1/projects/$L1" "{\"version\":$l1ver,\"parentId\":\"$L3\"}
 # ---------- AC-03 日期和状态 ----------
 section "AC-03 日期和状态"
 
-past_date=$(python -c "import datetime;print((datetime.date.today()-datetime.timedelta(days=2)).isoformat())")
-yesterday_min=$(python -c "
+past_date=$("$PY_BIN" -c "import datetime;print((datetime.date.today()-datetime.timedelta(days=2)).isoformat())")
+yesterday_min=$("$PY_BIN" -c "
 import datetime
 t=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=1)
 print(t.strftime('%Y-%m-%dT%H:%M:%SZ'))")
@@ -160,7 +177,7 @@ d2overdue=$(echo "$D2" | json "['overdue']")
 [ "$d2overdue" = "true" ] && ok "分钟型任务已显示逾期" || bad "分钟型任务未逾期: $D2"
 
 # 未来日期不逾期
-future_date=$(python -c "import datetime;print((datetime.date.today()+datetime.timedelta(days=5)).isoformat())")
+future_date=$("$PY_BIN" -c "import datetime;print((datetime.date.today()+datetime.timedelta(days=5)).isoformat())")
 D3=$(body POST /api/v1/tasks "{\"title\":\"未来任务\",\"projectId\":\"$inbox_id\",\"plannedEnd\":{\"kind\":\"date\",\"date\":\"$future_date\",\"timeZone\":\"Asia/Shanghai\"}}")
 d3id=$(echo "$D3" | json "['id']" | tr -d '"')
 d3overdue=$(echo "$D3" | json "['overdue']")
@@ -197,7 +214,7 @@ c=$(code POST "/api/v1/tasks/$d3id/cancel")
 # ---------- AC-04 首页与保存视图 ----------
 section "AC-04 首页与保存视图"
 
-today=$(python -c "
+today=$("$PY_BIN" -c "
 import datetime
 try:
     from zoneinfo import ZoneInfo
@@ -208,7 +225,7 @@ except Exception:
     # 固定偏移与真实时区等价。
     d = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
 print(d.isoformat())")
-tomorrow=$(python -c "
+tomorrow=$("$PY_BIN" -c "
 import datetime
 try:
     from zoneinfo import ZoneInfo
@@ -238,7 +255,7 @@ echo "$md_tomorrow" | grep -q "只有截止" && ok "只填一端按该端点判�
 
 # 逾期列表超配置条数出现 hasMoreOverdue
 for i in $(seq 1 14); do
-  pd=$(python -c "
+  pd=$("$PY_BIN" -c "
 import datetime
 print((datetime.date.today()-datetime.timedelta(days=$i+5)).isoformat())")
   body POST /api/v1/tasks "{\"title\":\"逾期批量$i\",\"projectId\":\"$inbox_id\",\"plannedEnd\":{\"kind\":\"date\",\"date\":\"$pd\",\"timeZone\":\"Asia/Shanghai\"}}" > /dev/null
@@ -336,7 +353,7 @@ else
 fi
 
 # 子任务记录删除来源
-dbt=$(echo "$trash" | python -c "
+dbt=$(echo "$trash" | "$PY_BIN" -c "
 import json,sys
 for it in json.load(sys.stdin)['items']:
     if it['title']=='一级子任务':
@@ -391,7 +408,7 @@ purged=$(body GET /api/v1/trash | json "['total']")
 # ---------- 响应目标 ----------
 section "搜索与列表响应（p95 目标 500 ms）"
 
-python - "$BASE" "$JAR" <<'PY'
+"$PY_BIN" - "$BASE" "$JAR" <<'PY'
 import subprocess, sys, time, json
 base, jar = sys.argv[1], sys.argv[2]
 

@@ -16,6 +16,23 @@
 # 避免「跑完看到一堆输出但其实是红」。
 set -u
 
+# 解释器名不能写死 `python`。
+#
+# Debian 12 / Ubuntu 22.04 起，`python` 这个别名已随 PEP 394 被各发行版
+# 移除，只有 `python3`。而本脚本里大量 `python -c` / `python - <<PY`
+# 的末尾都跟着 `2>/dev/null`——命令不存在时的 "command not found" 被
+# 一起吞掉，于是 JSON 解析静默返回空串：
+#
+#   取不到 id → 路径变成 /api/v1/tasks//attachments → 服务端 307 规范化
+#   → 后续每条断言都红，报出来的是「路由坏了」「鉴权坏了」。
+#
+# 在 Linux 目标机上跑全量复测时实测踩到，一次红了 30 条。
+PY_BIN=$(command -v python3 || command -v python || true)
+if [ -z "$PY_BIN" ]; then
+  echo "需要 python3（用来解析 JSON 响应）；没找到。" >&2
+  exit 1
+fi
+
 BASE=${BASE:-http://127.0.0.1:18080}
 USER=${USER_NAME:-owner}
 PASS=${USER_PASS:-TestPassw0rd!}
@@ -53,7 +70,7 @@ csrf() {
 # 这里统一用 python 读；容器里没 python 时退回 sed。
 jget() {
   # jget <file> <key> [subkey]
-  python - "$1" "$2" "${3:-}" <<'PY' 2>/dev/null
+  "$PY_BIN" - "$1" "$2" "${3:-}" <<'PY' 2>/dev/null
 import json, sys
 d = json.load(open(sys.argv[1]))
 if len(sys.argv) > 3 and sys.argv[3]:

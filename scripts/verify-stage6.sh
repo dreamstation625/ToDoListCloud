@@ -36,6 +36,23 @@
 # "The system cannot move the file to a different disk drive."。
 set -u
 
+# 解释器名不能写死 `python`。
+#
+# Debian 12 / Ubuntu 22.04 起，`python` 这个别名已随 PEP 394 被各发行版
+# 移除，只有 `python3`。而本脚本里大量 `python -c` / `python - <<PY`
+# 的末尾都跟着 `2>/dev/null`——命令不存在时的 "command not found" 被
+# 一起吞掉，于是 JSON 解析静默返回空串：
+#
+#   取不到 id → 路径变成 /api/v1/tasks//attachments → 服务端 307 规范化
+#   → 后续每条断言都红，报出来的是「路由坏了」「鉴权坏了」。
+#
+# 在 Linux 目标机上跑全量复测时实测踩到，一次红了 30 条。
+PY_BIN=$(command -v python3 || command -v python || true)
+if [ -z "$PY_BIN" ]; then
+  echo "需要 python3（用来解析 JSON 响应）；没找到。" >&2
+  exit 1
+fi
+
 BIN=${BIN:-bin/todolistcloud.exe}
 ROOT=${ROOT:-/tmp/tdc-stage6}
 PORT_A=${PORT_A:-18110}
@@ -124,7 +141,7 @@ section() {
 # 而空串在 python 里被 `or '{}'` 兜成 {}，于是每个断言都静默返回空——
 # 表现为「全部字段都取不到」，极难看出是函数自己的问题。
 jget() {
-  python -c "
+  "$PY_BIN" -c "
 import json,sys
 raw = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].strip() else (sys.stdin.read() or '')
 try:
@@ -149,7 +166,7 @@ else:
 # 用于「需要遍历/统计」的断言，比反复调 jget 清楚。
 # 与 jget 同理：JSON 走 $1，不依赖 stdin。
 jq_py() {
-  python -c "
+  "$PY_BIN" -c "
 import json,sys
 raw = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].strip() else (sys.stdin.read() or '')
 d = json.loads(raw or '{}')
@@ -157,7 +174,10 @@ $2
 " "$1"
 }
 
-command -v python >/dev/null 2>&1 || { echo "需要 python，未找到"; exit 1; }
+# 这一条原本检查 `command -v python`，而脚本实际用的已经改成 $PY_BIN
+# （见文件开头的探测）。留着它会在只有 python3 的机器上直接退出，
+# 哪怕 $PY_BIN 已经指到了 python3——检查的和用的不是同一个东西。
+[ -n "$PY_BIN" ] || { echo "需要 python3，未找到"; exit 1; }
 [ -x "$BIN" ] || { echo "找不到可执行文件：$BIN"; exit 1; }
 
 rm -rf "$ROOT"
@@ -344,7 +364,7 @@ curl -s -b "$JAR_A" "$BASE_A/api/v1/exports/tasks.csv" -o "$ROOT/tasks.csv" -D "
 CSV_W=$(winp "$ROOT/tasks.csv")
 # UTF-8 BOM。不带的话 Excel 在简体中文 Windows 上按 GBK 解码，
 # 用户打开就是满屏乱码——而文件本身完全正确。
-BOM=$(python -c "
+BOM=$("$PY_BIN" -c "
 d=open(r'$CSV_W','rb').read(3)
 print('yes' if d==b'\xef\xbb\xbf' else d.hex())
 ")
@@ -353,7 +373,7 @@ grep -qi 'content-disposition:.*attachment' "$ROOT/csv.hdr" && ok "CSV 是附件
   || bad "CSV Content-Disposition" "$(cat "$ROOT/csv.hdr")"
 grep -q '有截止' "$ROOT/tasks.csv" && ok "CSV 里含任务标题" || bad "CSV 内容" "$(head -2 "$ROOT/tasks.csv")"
 # 逗号字段必须被引号包住，否则「标题里带逗号」会让整行列错位
-python -c "
+"$PY_BIN" -c "
 import csv
 rows=list(csv.reader(open(r'$CSV_W',encoding='utf-8-sig')))
 assert len(rows)>=4, rows
@@ -366,7 +386,7 @@ JSON_W=$(winp "$ROOT/data.json")
 # counts 与数组长度逐个比对：只有数组时用户没法确认「是不是少了」。
 # 键名以实际导出为准（重复系列在 JSON 里叫 series，不是 recurrenceSeries）——
 # 这里不按规范猜，因为猜错的后果是「检查通过但检查的东西不存在」。
-JSON_CHECK=$(python -c "
+JSON_CHECK=$("$PY_BIN" -c "
 import json
 d=json.load(open(r'$JSON_W',encoding='utf-8'))
 c=d.get('counts',{})
@@ -379,7 +399,7 @@ print('ok' if not bad else 'bad:'+'; '.join(bad))
 ")
 expect_eq "JSON 的 counts 与各实体数组长度一致" "ok" "$JSON_CHECK"
 # 八个实体一个不少。缺一个的表单里，用户只会觉得「怎么少了个东西」。
-ENTITY_N=$(python -c "
+ENTITY_N=$("$PY_BIN" -c "
 import json
 d=json.load(open(r'$JSON_W',encoding='utf-8'))
 print(len([k for k,v in d.items() if isinstance(v,list)]))
@@ -398,7 +418,7 @@ grep -q 'BEGIN:VTODO' "$ROOT/cal.ics" && ok "任务导出为 VTODO（保留待�
 # 每行 <= 75 字节（RFC 5545）。按字节折而不是按字符：中文 3 字节，
 # 按字符折会让某些行超长，Google 日历直接拒绝整份文件。
 ICS_W=$(winp "$ROOT/cal.ics")
-LINE_OK=$(python -c "
+LINE_OK=$("$PY_BIN" -c "
 over=[(i,len(l)) for i,l in enumerate(open(r'$ICS_W','rb').read().split(b'\r\n')) if len(l)>75]
 print('ok' if not over else 'bad:'+str(over[:3]))
 ")
@@ -422,14 +442,14 @@ grep -qi 'content-disposition:.*attachment' "$ROOT/bk.hdr" && ok "备份下载�
   || bad "备份下载头" "$(cat "$ROOT/bk.hdr")"
 BK_W=$(winp "$BK_FILE")
 # 真的是 zip（PK\x03\x04），而不是一段被 Content-Type 假装的文本
-ZIP_MAGIC=$(python -c "
+ZIP_MAGIC=$("$PY_BIN" -c "
 d=open(r'$BK_W','rb').read(4)
 print('ok' if d[:2]==b'PK' else 'bad:'+d.hex())
 ")
 expect_eq "下载到的确实是 zip（PK 魔数）" "ok" "$ZIP_MAGIC"
 
 # 包内必须有清单与数据库快照，缺任一个都不是可用的备份
-ZIP_STRUCT=$(python -c "
+ZIP_STRUCT=$("$PY_BIN" -c "
 import zipfile
 z=zipfile.ZipFile(r'$BK_W')
 names=z.namelist()
@@ -490,7 +510,7 @@ if [ "${SCHED_N:-0}" -ge 1 ]; then
   SCHED_ID=$(api_a "$BASE_A/api/v1/backups" | jq_py "$(cat)" '
 print(next((r.get("id") for r in (d.get("items") or []) if r.get("kind")=="scheduled"), ""))')
   curl -s -b "$JAR_A" "$BASE_A/api/v1/backups/$SCHED_ID/download" -o "$ROOT/sched.zip"
-  SCHED_OK=$(python -c "
+  SCHED_OK=$("$PY_BIN" -c "
 import zipfile
 z=zipfile.ZipFile(r'$(winp "$ROOT/sched.zip")')
 n=z.namelist()
@@ -514,7 +534,7 @@ CSRF_A=$(login "$BASE_A" "$JAR_A")
 # 而真正的风险是「解到一半发现清单不对」。
 BAD_ZIP="$ROOT/broken.zip"
 BAD_W=$(winp "$BAD_ZIP")
-python -c "
+"$PY_BIN" -c "
 import zipfile
 # 一个结构合法但缺少必需成员的包：这是最容易被放过去的一种损坏。
 with zipfile.ZipFile(r'$BAD_W','w') as z:
@@ -647,14 +667,14 @@ BK2_ID=$(jget "$BK2" 'd.get("id")')
 BK2_FILE="$ROOT/manual2.zip"
 curl -s -b "$JAR_A" "$BASE_A/api/v1/backups/$BK2_ID/download" -o "$BK2_FILE"
 
-BK_ATT_N=$(python -c "
+BK_ATT_N=$("$PY_BIN" -c "
 import zipfile
 z=zipfile.ZipFile(r'$(winp "$BK2_FILE")')
 n=[x for x in z.namelist() if x.startswith('attachments/') and not x.endswith('/')]
 print(len(n))
 ")
 [ "${BK_ATT_N:-0}" -ge 1 ] 2>/dev/null && ok "新的备份包里含附件文件（$BK_ATT_N 个）" \
-  || bad "备份包里没有附件" "$(python -c "import zipfile;print(zipfile.ZipFile(r'$(winp "$BK2_FILE")').namelist()[:20])")"
+  || bad "备份包里没有附件" "$("$PY_BIN" -c "import zipfile;print(zipfile.ZipFile(r'$(winp "$BK2_FILE")').namelist()[:20])")"
 
 UP2=$(curl -s -b "$JAR_B" -H "X-CSRF-Token: $CSRF_B" -F "file=@$BK2_FILE" "$BASE_B/api/v1/backup-restores")
 RID2=$(jget "$UP2" 'd.get("restoreId")')
@@ -687,7 +707,7 @@ ATT_DST="$ROOT/att-dst.bin"
 ATT_CODE=$(curl -s -b "$JAR_B" -o "$ATT_DST" -w '%{http_code}' "$BASE_B/api/v1/attachments/$ATT_A_ID")
 expect_eq "恢复后附件可下载（HTTP 200）" "200" "$ATT_CODE"
 if [ -s "$ATT_DST" ]; then
-  SAME=$(python -c "
+  SAME=$("$PY_BIN" -c "
 a=open(r'$(winp "$ROOT/att.txt")','rb').read()
 b=open(r'$(winp "$ATT_DST")','rb').read()
 print('ok' if a==b else 'bad:src=%r dst=%r'%(a[:40],b[:40]))
