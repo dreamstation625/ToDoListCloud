@@ -347,11 +347,5 @@ jobs:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DIGESTS: ${{ inputs.prune_digests }}
-        run: |
-          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
-          echo "当前标签与 digest："
-          scripts/docker-hub-prune.sh list-tags "$repo"
-          echo
-          echo "待清理候选：${DIGESTS}"
-          # shellcheck disable=SC2086  # 这里就是要按空格拆成多个参数
-          scripts/docker-hub-prune.sh sweep "$repo" ${DIGESTS}
+        # 与 dev-release.yml 共用同一份逻辑，避免两边漂移。
+        run: bash scripts/ci-prune.sh

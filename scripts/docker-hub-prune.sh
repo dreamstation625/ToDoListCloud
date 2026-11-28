@@ -182,17 +182,30 @@ registry_token() {
 
   if ! printf '%s' "$response" | grep -q '"token"'; then
     local detail
-    detail="$(printf '%s' "$response" | sed -n 's/.*"details":"\([^"]*\)".*/\1/p')"
+    # Docker Hub 有时带空格（"details": "..."），两种写法都要吃得下，
+    # 否则 detail 取不到，错误信息就退化成一大段原始 JSON。
+    detail="$(printf '%s' "$response" | sed -n 's/.*"details"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
     detail="${detail:-${response:0:200}}"
 
-    # 令牌有效但权限范围不足时，认证接口会明确说 insufficient scope。
-    # 这是配置问题而非代码问题，必须给出可操作的提示，
-    # 否则会被当成本次偶发故障，一轮轮静默失败下去。
-    if printf '%s' "$detail" | grep -qi "insufficient scope"; then
+    # 令牌有效但权限范围不足时，认证接口会明确说 insufficient scopes。
+    #
+    # 这一条是实际踩到过的：令牌有 Read & Write，push 一切正常，所以
+    # 推送步骤永远是绿的；但申请带 delete 的 scope 时 auth 端点直接拒绝，
+    # 返回 {"details":"access token has insufficient scopes"}。
+    # 注意拒绝发生在换 token 这一步，还没开始 DELETE，所以不会删到一半。
+    #
+    # Docker Hub 的 PAT 权限就三档，删除镜像要最高一档：
+    #   Repo Public Read-only / Repo Read-only / Repo Read & Write / Repo Read, Write, Delete
+    # 「Read & Write」只能 push，删不了。必须在网页上改成 Read, Write, Delete。
+    if printf '%s' "$detail" | grep -qiE "insufficient scope"; then
       die "令牌权限不足：${detail}
-  DOCKERHUB_TOKEN 缺少 Delete 权限。请到 Docker Hub
-  Account settings -> Personal access tokens 重新生成令牌，
-  并勾选 Read & Write & Delete（只勾 Read & Write 无法删除镜像）。"
+  DOCKERHUB_TOKEN 只到 Read & Write，删除镜像需要最高一档权限。
+  处理方式（不用换令牌，GitHub 里的 secret 也不用动）：
+    1. 打开 https://hub.docker.com/settings/security
+    2. 找到现有的这个 token，把 Repository permissions 改成
+       「Read, Write, Delete」（当前多半是 Read & Write）
+    3. 令牌本身的字符串不变，改完即时生效，无需重新生成
+  改完重跑本工作流即可验证。"
     fi
     die "获取 registry token 失败: ${detail}"
   fi

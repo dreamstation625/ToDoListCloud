@@ -266,57 +266,6 @@ jobs:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DIGESTS: ${{ inputs.prune_digests }}
-        run: |
-          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
-
-          # 凭据可用性先做一次显式判定，并把结论写进 summary。
-          # 这两步都不知道「令牌有没有 delete 权限」，只有真正发 DELETE 才看得出来，
-          # 所以先在日志里把「用户名是否为空 / 令牌长度」记下来，
-          # 避免失败时只剩一句「exit code 2」无从下手。
-          {
-            echo "## 清理悬空镜像"
-            echo
-            echo "- 仓库：\`${repo}\`"
-            echo "- 用户名是否为空：$([[ -n "${DOCKERHUB_USERNAME}" ]] && echo 否 || echo 是)"
-            echo "- 令牌长度：${#DOCKERHUB_TOKEN}"
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          tags="$(scripts/docker-hub-prune.sh list-tags "$repo" 2>&1)" || tags_code=$?
-          {
-            echo "**当前标签与 digest**"
-            echo
-            echo '```'
-            echo "${tags:-（读不到标签，退出码 ${tags_code:-0}）}"
-            echo '```'
-            echo
-            echo "**候选**：\`${DIGESTS}\`"
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          set +e
-          # shellcheck disable=SC2086  # 这里就是要按空格拆成多个参数
-          out="$(scripts/docker-hub-prune.sh sweep "$repo" ${DIGESTS} 2>&1)"
-          code=$?
-          set -e
-
-          printf '%s\n' "$out"
-          {
-            echo "**结果**"
-            echo
-            echo '```'
-            printf '%s\n' "$out"
-            echo '```'
-            echo
-            echo "退出码：\`${code}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # 失败时把真实原因变成 annotation：::error:: 会被 check-runs
-          # 的 annotations 接口返回，而 step summary 与日志都读不到
-          # （前者没有 API，后者要 actions:read）。这样排查不必登网页。
-          if [[ "$code" -ne 0 ]]; then
-            first_line="$(printf '%s\n' "$out" | grep -m1 -E '错误|失败' || printf '%s\n' "$out" | head -n1)"
-            echo "::error::清理失败(退出码 ${code})：${first_line}"
-          fi
-
-          exit "$code"
+        # 诊断与清理逻辑都在 scripts/ci-prune.sh 里，与 release.yml 共用同一份，
+        # 避免两边再次漂移（之前一个吞失败、一个不吞，现象互相矛盾）。
+        run: bash scripts/ci-prune.sh
