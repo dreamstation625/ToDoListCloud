@@ -6,7 +6,14 @@ on:
   push:
     branches: [dev]
   # 允许手动重跑一次，方便验证流水线本身。
+  # 另外提供 digest 输入：历史上清理静默失败过，仓库里积压了一批悬空镜像，
+  # 而 Docker Hub 不提供枚举接口，只能由人从网页上抄 digest 过来批量清。
   workflow_dispatch:
+    inputs:
+      prune_digests:
+        description: "要清理的悬空镜像 digest（空格分隔，留空则跳过）。仅清理当前无标签指向的。"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -26,8 +33,12 @@ env:
   RELEASE_TAG: dev-build
 
 jobs:
+  # 手动清理时跳过整条发布链：workflow_dispatch 也会触发本文件，
+  # 但那种情况下只想清悬空镜像，不该把 dev 标签重新覆盖一遍。
+  # 下游 job 都依赖它，会跟着被传递跳过。
   frontend:
     name: 前端构建
+    if: github.event_name != 'workflow_dispatch' || inputs.prune_digests == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -157,10 +168,11 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      - name: 清理无标签镜像
-        # continue-on-error：清理失败不应让整轮发布变红，但下面的脚本会
-        # 以退出码 1 标记，日志里能看到真实原因（如令牌缺少 Delete 权限）。
-        continue-on-error: true
+      - name: 清理悬空镜像
+        # 这里**不再** continue-on-error。旧版把失败吞掉，导致每覆盖推一次
+        # 就留一个无标签镜像、日志却完全正常，最终堆出一片悬空条目。
+        # 清理失败会让本轮变红——这是对的：它说明令牌缺 delete 权限，
+        # 不修的话每次发布都在制造垃圾。
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -168,12 +180,15 @@ jobs:
         run: |
           repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
           if [ -z "${PREVIOUS}" ]; then
-            # 只有上一步确实没读到 digest 才是「首次推送」。
             echo "首次推送该标签，没有需要清理的旧镜像"
             exit 0
           fi
-          echo "清理被覆盖的旧镜像 ${PREVIOUS}"
-          scripts/docker-hub-prune.sh delete "$repo" "$PREVIOUS"
+          echo "本次覆盖掉的旧镜像：${PREVIOUS}"
+          # sweep 会先读全部标签构成保护区，再删不在保护区里的候选。
+          # 用 sweep 而不是 delete：万一某个 digest 其实还被 v0.x 标签
+          # 引用着（发布与 dev 共用同一个仓库），delete 只看 HTTP 码，
+          # 而 sweep 会先按标签比对一遍，跳过得更准确。
+          scripts/docker-hub-prune.sh sweep "$repo" "$PREVIOUS"
 
   prerelease:
     name: 更新 dev 预发布
@@ -227,3 +242,35 @@ jobs:
             --notes-file notes.md \
             --prerelease \
             --target "${GITHUB_SHA}"
+
+  # 手动清理历史积压的悬空镜像。
+  #
+  # 为什么需要这个 job：Docker Hub 不提供「列出无标签镜像」的接口，
+  # 而历史版本把清理失败静默吞掉了（continue-on-error + 令牌缺 delete
+  # 权限时只打一条 warning），于是仓库里积压了一批 digst 无处可查的悬空条目。
+  # 唯一的办法是人从 Docker Hub 网页上抄 digest 过来，交给这个 job 批量删。
+  #
+  # 安全性：走 sweep，会先把当前所有标签的 digest 读成保护区，
+  # 仍然带标签的一律跳过；读不到任何标签时保守退出，绝不盲删。
+  prune:
+    name: 清理悬空镜像
+    if: github.event_name == 'workflow_dispatch' && inputs.prune_digests != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: DOCKERHUB
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 按 digest 清理
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DIGESTS: ${{ inputs.prune_digests }}
+        run: |
+          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+          echo "当前标签与 digest："
+          scripts/docker-hub-prune.sh list-tags "$repo"
+          echo
+          echo "待清理候选：${DIGESTS}"
+          # shellcheck disable=SC2086  # 这里就是要按空格拆成多个参数
+          scripts/docker-hub-prune.sh sweep "$repo" ${DIGESTS}

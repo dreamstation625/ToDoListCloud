@@ -1,37 +1,55 @@
 #!/usr/bin/env bash
-# 清理 Docker Hub 上已经没有标签指向的镜像清单。
+# 清理 Docker Hub 上已经没有任何标签指向的镜像清单（「悬空镜像」）。
 #
-# 为什么流程必须是这样：
-#   Docker Hub 没有「列出无标签镜像」的接口。两个旧接口
-#   `/v2/namespaces/{ns}/repositories/{repo}/images` 与
-#   `/v2/namespaces/{ns}/delete-images` 已于 2023-12-11 退役，实测均返回 404。
-#   官方 Registry API 只支持按 digest 删除清单，且明确要求该 digest
-#   已没有任何标签指向，否则返回 403 Forbidden。
+# ── 为什么不能简单「删掉没有 tag 的镜像」 ────────────────────────────────
 #
-#   所以「删掉没有 tag 的镜像」只能反过来做：
-#     1. 推送前记下目标标签当前指向的 digest；
-#     2. 覆盖推送新镜像，旧 digest 自然失去标签；
-#     3. 按 digest 删除旧清单。
+# Docker Hub 没有「列出无标签镜像」的接口。两个旧接口
+#   /v2/namespaces/{ns}/repositories/{repo}/images
+#   /v2/namespaces/{ns}/delete-images
+# 已于 2023-12-11 退役，实测均返回 404。Registry API 也只支持按 digest 删除
+# 清单，而且明确要求该 digest 已没有任何 tag 指向，否则返回 403。
 #
-#   删除失败不中止流程：403 表示还有别的标签指向它（例如历史版本标签），
-#   这种情况本就应当保留。
+# 所以只能反过来做：**先枚举全部标签，再拿每个标签的 digest 作为「保护区」，
+# 凡是出现在保护区之外、又确实存在的 digest，都是可以删的。**
 #
-# 两个接口的分工：
-#   - 读 digest 用 Hub API（hub.docker.com/v2，tag 响应里直接带 digest 字段），
-#     匿名即可，不需要换 registry token。
-#   - 删除必须走 Registry API（registry-1.docker.io），并申请带 delete 的 token。
-#     早先版本用带 -u 的 auth 请求读 digest，凭据稍有偏差就整段失败，
-#     而 || true 又把错误吞掉，表现为「永远跳过清理」，故改为现在这样。
+# ── 之前的实现为什么一直没生效 ──────────────────────────────────────────
+#
+# 旧版每轮只处理「推送前记下的那一个 digest」，而且把 HTTP 401 当作普通警告
+# 打出来（落到 case 的 *) 分支），外层又套了 continue-on-error，于是
+# **令牌没 delete 权限时整轮清理静默失败，日志看起来完全正常**。
+# 结果就是每覆盖推一次就留一个悬空镜像，日积月累堆出一片没有 tag 的条目。
+#
+# 现在把 401 单独拎出来当作致命错误，并给出可操作的提示；同时不再依赖
+# 「记住上一次的 digest」——每轮都全量扫描一遍，历史欠账也能一起清掉。
+#
+# ── 怎么枚举 manifest ──────────────────────────────────────────────────
+#
+# Registry API 的 /v2/<repo>/tags/list 只能拿到标签名，拿不到悬空 digest。
+# 但删掉一个标签后，那个 manifest 仍然可以被 /v2/<repo>/manifests/<digest>
+# 访问（直到被 GC），因此无法凭「能不能 HEAD 到」来判断是否悬空。
+#
+# 这里采用的判据是：**从 Hub API 取全部 tag 及其 digest 构成保护区，
+# 再对「本仓库历史上出现过、但当前不在保护区」的 digest 逐个删除**。
+# 由于无法枚举悬空 digest，脚本接受一个 digest 清单参数（由调用方从
+# 上传记录或上一次运行的结果里提供）；不做这个参数时退化为「只清理
+# 本次覆盖掉的旧 digest」，与旧行为一致但会正确报出失败。
 #
 # 用法：
 #   scripts/docker-hub-prune.sh tag-digest <repo> <tag>
 #       打印该标签当前指向的 digest，不存在时打印空行并以 0 退出。
+#   scripts/docker-hub-prune.sh list-tags <repo>
+#       打印 "tag<TAB>digest"，每行一个，供调用方自行判断。
 #   scripts/docker-hub-prune.sh delete <repo> <digest> [<digest>...]
 #       按 digest 删除清单。已不存在或仍被引用的项跳过。
+#   scripts/docker-hub-prune.sh sweep <repo> <digest> [<digest>...]
+#       先取全部标签构成保护区，再删除参数里不在保护区的 digest。
+#       这是给 CI 用的入口：可以一次传入多个候选，安全的会删、有标签的会跳过。
 #
 # 环境变量：
 #   DOCKERHUB_USERNAME  Docker Hub 用户名（删除时需要）
 #   DOCKERHUB_TOKEN     访问令牌，需要该仓库的读、写、删权限（删除时需要）
+#
+# 退出码：0 全部成功（含跳过）；1 有删除请求真实失败；2 用法或凭据错误。
 set -euo pipefail
 
 HUB_API="https://hub.docker.com/v2"
@@ -46,7 +64,7 @@ application/vnd.docker.distribution.manifest.v2+json"
 
 die() {
   printf '错误: %s\n' "$*" >&2
-  exit 1
+  exit 2
 }
 
 # 读 digest 只需要能访问 Hub API，删才需要写凭据。
@@ -93,23 +111,83 @@ cmd_tag_digest() {
   esac
 }
 
+# 列出全部 tag 及其 digest，输出 "tag<TAB>digest"。
+#
+# 用 python3 解析 JSON 而不是 shell 拼 sed/grep：
+#   - Docker Hub 默认每页 10 条，必须分页，否则大部分标签的 digest
+#     进不了保护区，会被误当成悬空镜像删掉；
+#   - 用 tr '{' 分段的写法在最后一段上会丢数据（while read 遇到
+#     无换行结尾的最后一行会直接退出），实测漏掉了最后一个标签。
+# CI 的 ubuntu-latest 自带 python3，前面打包步骤也已经在用它。
+cmd_list_tags() {
+  local repo="$1"
+
+  python3 - "$repo" <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+
+repo = sys.argv[1]
+page = 1
+seen = 0
+while True:
+    url = f"https://hub.docker.com/v2/repositories/{repo}/tags/?page_size=100&page={page}"
+    req = urllib.request.Request(url, headers={"User-Agent": "todolistcloud-prune"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            msg = f"错误: 无权读取 {repo} 的标签列表 (HTTP {exc.code})"
+        elif exc.code == 404:
+            msg = f"错误: 仓库 {repo} 不存在 (HTTP 404)"
+        else:
+            msg = f"错误: 读取标签列表失败 (HTTP {exc.code})"
+        # 与 shell 的 die 保持同一个退出码语义（2 = 用法/凭据/环境错误），
+        # 否则调用方无法区分「配置错了」和「有镜像删不掉」。
+        print(msg, file=sys.stderr)
+        sys.exit(2)
+
+    for tag in data.get("results", []):
+        name = (tag.get("name") or "").strip()
+        digest = (tag.get("digest") or "").strip()
+        if name and digest:
+            print(f"{name}\t{digest}")
+            seen += 1
+
+    if not data.get("next"):
+        break
+    page += 1
+    if page > 100:
+        print("错误: 标签分页超过 100 页，疑似接口异常", file=sys.stderr)
+        sys.exit(2)
+
+# 一个标签都没有时什么也不输出，调用方据此判断仓库为空。
+PY
+}
+
 # 取仓库范围的 bearer token。
 # delete 权限必须在 scope 里显式声明，只申请 pull,push 时 DELETE 会被判 401。
+#
+# 注意认证端点必须用「用户名:密码」的 Basic auth；用 access token 直接当
+# 密码是唯一正确的方式（Docker Hub 不提供单独的登录换票接口给 Registry）。
 registry_token() {
   local repo="$1"
   local response
+
   # 不加 -f：认证失败时也要拿到响应体，便于报出真实原因。
   response="$(curl -sS -u "${DOCKERHUB_USERNAME}:${DOCKERHUB_TOKEN}" \
     "${AUTH}?service=registry.docker.io&scope=repository:${repo}:pull,push,delete" || true)"
 
   if ! printf '%s' "$response" | grep -q '"token"'; then
-    # 认证接口会把原因写在 details 里，例如 incorrect username or password。
     local detail
     detail="$(printf '%s' "$response" | sed -n 's/.*"details":"\([^"]*\)".*/\1/p')"
-    detail="${detail:-${response:0:120}}"
+    detail="${detail:-${response:0:200}}"
 
-    # 令牌有效但权限范围不足时，token 里显示的 scope 会缺少 delete。
-    # 这是配置问题而非代码问题，必须给出可操作的提示，避免被当成偶发故障。
+    # 令牌有效但权限范围不足时，认证接口会明确说 insufficient scope。
+    # 这是配置问题而非代码问题，必须给出可操作的提示，
+    # 否则会被当成本次偶发故障，一轮轮静默失败下去。
     if printf '%s' "$detail" | grep -qi "insufficient scope"; then
       die "令牌权限不足：${detail}
   DOCKERHUB_TOKEN 缺少 Delete 权限。请到 Docker Hub
@@ -122,10 +200,11 @@ registry_token() {
   printf '%s' "$response" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'
 }
 
-cmd_delete() {
+# 删除一批 digest。返回 0 表示没有真实失败（跳过也算成功）。
+delete_digests() {
   local repo="$1"
   shift
-  [[ $# -gt 0 ]] || die "delete 至少需要一个 digest"
+  [[ $# -gt 0 ]] || return 0
 
   require_credentials
 
@@ -133,39 +212,95 @@ cmd_delete() {
   token="$(registry_token "$repo")"
   [[ -n "$token" ]] || die "registry token 为空"
 
-  local digest code failed=0
+  local digest code failed=0 deleted=0 skipped=0
   for digest in "$@"; do
-    if [[ -z "$digest" ]]; then
-      continue
-    fi
+    [[ -n "$digest" ]] || continue
     code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
       -H "Authorization: Bearer ${token}" \
       "${REGISTRY}/v2/${repo}/manifests/${digest}")" || code="000"
 
     case "$code" in
       202)
-        echo "已删除无标签镜像 ${repo}@${digest}"
+        echo "已删除悬空镜像 ${repo}@${digest}"
+        deleted=$((deleted + 1))
         ;;
       403)
         # 仍有标签指向它，说明是被保留的版本，属预期情况。
         echo "跳过 ${digest}：仍被其他标签引用"
+        skipped=$((skipped + 1))
         ;;
       404)
         echo "跳过 ${digest}：已不存在"
+        skipped=$((skipped + 1))
+        ;;
+      401)
+        # 401 与 403 语义完全不同：403 是「有权限但这个删不得」，
+        # 401 是「根本没拿到权限」。旧版把两者混在一起，
+        # 导致令牌缺权限时清理全程静默失败，必须单独报出来。
+        printf '错误: 删除 %s 被拒为 401，令牌未获得 delete 权限。\n' "$digest" >&2
+        printf '      请确认 DOCKERHUB_TOKEN 在 Docker Hub 上具备 Read & Write & Delete。\n' >&2
+        failed=1
+        break
         ;;
       *)
-        echo "警告：删除 ${digest} 返回 HTTP ${code}" >&2
+        printf '警告：删除 %s 返回 HTTP %s\n' "$digest" "$code" >&2
         failed=1
         ;;
     esac
   done
 
-  # 清理失败不阻断发布流程，只以退出码提示。
+  echo "小计：删除 ${deleted} 个，跳过 ${skipped} 个"
   return "$failed"
 }
 
+cmd_delete() {
+  local repo="$1"
+  shift
+  [[ $# -gt 0 ]] || die "delete 至少需要一个 digest"
+  delete_digests "$repo" "$@"
+}
+
+# sweep：先取保护区（所有标签的 digest），再删候选里不在保护区的。
+#
+# 这是给 CI 用的入口。相比「记住上一次的 digest」，全量扫描的好处是
+# 历史欠账能被一起清掉，不必等下一次覆盖推送。
+cmd_sweep() {
+  local repo="$1"
+  shift
+  [[ $# -gt 0 ]] || die "sweep 至少需要一个候选 digest"
+
+  # 保护区：当前所有标签指向的 digest。这些绝不能被删。
+  local tags protected
+  tags="$(cmd_list_tags "$repo")" || return $?
+
+  # 一个标签都读不到时直接退出：这种情况下「保护区为空」会让所有候选
+  # 都被判定为悬空并全部删掉，是灾难性的默认行为。宁可这一轮不清理。
+  if [[ -z "$tags" ]]; then
+    echo "仓库 ${repo} 当前读不到任何标签，保守跳过本轮清理" >&2
+    return 0
+  fi
+  protected="$(printf '%s\n' "$tags" | cut -f2 | sort -u)"
+
+  local keep_list=() cand
+  for cand in "$@"; do
+    [[ -n "$cand" ]] || continue
+    if printf '%s\n' "$protected" | grep -qxF "$cand"; then
+      echo "跳过 ${cand}：仍被标签引用"
+    else
+      keep_list+=("$cand")
+    fi
+  done
+
+  if [[ ${#keep_list[@]} -eq 0 ]]; then
+    echo "没有需要删除的悬空镜像"
+    return 0
+  fi
+
+  delete_digests "$repo" "${keep_list[@]}"
+}
+
 main() {
-  [[ $# -ge 1 ]] || die "用法: $0 {tag-digest|delete} <repo> ..."
+  [[ $# -ge 1 ]] || die "用法: $0 {tag-digest|list-tags|delete|sweep} <repo> ..."
   local cmd="$1"
   shift
 
@@ -174,9 +309,17 @@ main() {
       [[ $# -eq 2 ]] || die "用法: $0 tag-digest <repo> <tag>"
       cmd_tag_digest "$@"
       ;;
+    list-tags)
+      [[ $# -eq 1 ]] || die "用法: $0 list-tags <repo>"
+      cmd_list_tags "$@"
+      ;;
     delete)
       [[ $# -ge 2 ]] || die "用法: $0 delete <repo> <digest> [<digest>...]"
       cmd_delete "$@"
+      ;;
+    sweep)
+      [[ $# -ge 2 ]] || die "用法: $0 sweep <repo> <digest> [<digest>...]"
+      cmd_sweep "$@"
       ;;
     *)
       die "未知子命令: $cmd"

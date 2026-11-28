@@ -9,6 +9,13 @@ on:
       # 写成 v[0-9]+.[0-9]+.[0-9]+* 会导致 v1.2.3 完全不匹配、
       # 正式发布永远不触发。glob 里用 `*`。
       - "v[0-9]*.[0-9]*.[0-9]*"
+  # 手动清理悬空镜像。历史上清理静默失败过，积压了一批 digst，
+  # 而 Docker Hub 不提供枚举接口，只能从网页抄 digest 过来批量清。
+  workflow_dispatch:
+    inputs:
+      prune_digests:
+        description: "要清理的悬空镜像 digest（空格分隔）。仅清理当前无标签指向的。"
+        required: true
 
 permissions:
   contents: write
@@ -20,8 +27,12 @@ env:
   IMAGE_NAME: todolistcloud
 
 jobs:
+  # 手动清理走单独路径：workflow_dispatch 也会触发本文件，但那种情况下
+  # 不该重新构建、重新发布。用一个 job 级的条件把整条发布链挡掉，
+  # 免得手动清理顺手把 latest 覆盖一次。
   frontend:
     name: 前端构建
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -207,9 +218,12 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       # 覆盖后旧 digest 已无标签指向，可以删除。
-      # 若它还被历史版本标签引用，脚本会跳过并打印原因，不算失败。
-      - name: 清理无标签镜像
-        continue-on-error: true
+      # 若它还被历史版本标签引用，脚本会先按标签比对并跳过，不算失败。
+      #
+      # 这里**不再** continue-on-error：旧版把失败整个吞掉，令牌缺 delete
+      # 权限时清理全程静默失效，每发布一次就多一个悬空镜像，
+      # 而日志看起来完全正常。现在清理失败会让本轮变红，逼着把权限修好。
+      - name: 清理悬空镜像
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -220,7 +234,11 @@ jobs:
             echo "没有历史 latest 镜像，跳过清理"
             exit 0
           fi
-          scripts/docker-hub-prune.sh delete "$repo" "$PREVIOUS"
+          echo "本次覆盖掉的旧 latest：${PREVIOUS}"
+          # 用 sweep：先读全部标签构成保护区，再删不在保护区里的候选。
+          # 注意 v0.x.y 标签与 latest 常常指向同一个 digest（同一构建推两个
+          # 标签），这种 digest 在保护区里，会被正确跳过。
+          scripts/docker-hub-prune.sh sweep "$repo" "$PREVIOUS"
 
   release:
     name: 发布 Release
@@ -303,3 +321,37 @@ jobs:
             --notes-file release-notes.md \
             --verify-tag \
             out/*
+
+  # 手动清理历史积压的悬空镜像。
+  #
+  # 只在 workflow_dispatch 时运行，与上面的发布链互不影响
+  # （发布链的 frontend 带了 != workflow_dispatch 的条件，整条会被跳过）。
+  #
+  # 为什么需要它：Docker Hub 不提供「列出无标签镜像」的接口，而旧版把清理
+  # 失败静默吞掉了，积压的悬空 digest 在 API 上根本枚举不出来，
+  # 只能由人从 Docker Hub 网页抄过来批量删。
+  #
+  # 安全性：走 sweep，先读当前全部标签的 digest 作为保护区，
+  # 仍带标签的一律跳过；读不到标签时保守退出，绝不盲删。
+  prune:
+    name: 清理悬空镜像
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: DOCKERHUB
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 按 digest 清理
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DIGESTS: ${{ inputs.prune_digests }}
+        run: |
+          repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+          echo "当前标签与 digest："
+          scripts/docker-hub-prune.sh list-tags "$repo"
+          echo
+          echo "待清理候选：${DIGESTS}"
+          # shellcheck disable=SC2086  # 这里就是要按空格拆成多个参数
+          scripts/docker-hub-prune.sh sweep "$repo" ${DIGESTS}
