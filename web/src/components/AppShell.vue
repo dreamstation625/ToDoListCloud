@@ -1,4 +1,13 @@
 <script setup lang="ts">
+/**
+ * 应用外壳。
+ *
+ * 布局取舍：左侧固定导航 + 右侧可滚动主区。
+ *
+ * 侧边栏在这个应用里不是「菜单」，而是常驻的坐标——用户一天里会反复
+ * 在「我的一天」和「全部任务」之间跳，把导航收进汉堡菜单会多两次点击。
+ * 所以它一直可见，靠字号、图标、留白把它做得安静而不是抢眼。
+ */
 import { computed } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -7,13 +16,15 @@ const auth = useAuthStore()
 const router = useRouter()
 
 const nav = [
-  { name: 'my-day', label: '我的一天', to: '/' },
-  { name: 'tasks', label: '全部任务', to: '/tasks' },
-  { name: 'trash', label: '回收站', to: '/trash' },
-  { name: 'settings', label: '设置', to: '/settings' },
-]
+  { name: 'my-day', label: '我的一天', to: '/', icon: 'sun' },
+  { name: 'tasks', label: '全部任务', to: '/tasks', icon: 'list' },
+  { name: 'trash', label: '回收站', to: '/trash', icon: 'trash' },
+] as const
 
 const username = computed(() => auth.user?.username ?? '')
+/* 头像用首字母。没有头像上传功能，但一个圆形色块比一行纯文字
+   更能让侧边栏底部「收住」，不至于看着像没做完。 */
+const initial = computed(() => (username.value.trim()[0] ?? '?').toUpperCase())
 
 async function signOut() {
   await auth.logout()
@@ -24,9 +35,28 @@ async function signOut() {
 <template>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand">ToDoListCloud</div>
+      <!-- 品牌区：图标 + 两行文字锁定。副标题用一个很小的说明，
+           比重复产品名有信息量。 -->
+      <RouterLink class="brand" to="/" aria-label="回到我的一天">
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="20" height="20">
+            <path
+              d="M4 6.2h12M4 10h8.5M4 13.8h5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+        <span class="lockup">
+          <span class="wordmark">ToDoListCloud</span>
+          <span class="tagline">自托管任务台</span>
+        </span>
+      </RouterLink>
 
-      <nav class="nav">
+      <nav class="nav" aria-label="主导航">
+        <p class="eyebrow nav-label">视图</p>
         <RouterLink
           v-for="item in nav"
           :key="item.name"
@@ -35,136 +65,458 @@ async function signOut() {
           active-class="active"
           :exact-active-class="item.to === '/' ? 'active' : ''"
         >
-          {{ item.label }}
+          <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <!-- 日升：半圆 + 地平线 + 三道短射线，比整轮太阳更贴合「今天」 -->
+            <template v-if="item.icon === 'sun'">
+              <path d="M2.2 12.2h11.6" />
+              <path d="M4.3 12.2a3.7 3.7 0 0 1 7.4 0" />
+              <path d="M8 4.6v1.3M4.9 6.1l.9.9M11.1 6.1l-.9.9" />
+            </template>
+            <!-- 清单：三行文字 + 三个圆点 -->
+            <template v-else-if="item.icon === 'list'">
+              <path d="M5.6 4.4h8.2M5.6 8h8.2M5.6 11.6h8.2" />
+              <path d="M2.4 4.4h.01M2.4 8h.01M2.4 11.6h.01" />
+            </template>
+            <!-- 回收站 -->
+            <template v-else>
+              <path d="M2.6 4.6h10.8" />
+              <path d="M6.1 4.6V3.4a.8.8 0 0 1 .8-.8h2.2a.8.8 0 0 1 .8.8v1.2" />
+              <path d="M4.2 4.6l.55 7.9a1 1 0 0 0 1 .95h4.5a1 1 0 0 0 1-.95l.55-7.9" />
+              <path d="M6.8 7.1v4M9.2 7.1v4" />
+            </template>
+          </svg>
+          <span class="nav-text">{{ item.label }}</span>
         </RouterLink>
       </nav>
 
-      <div class="footer">
-        <span class="user">{{ username }}</span>
-        <button class="btn-ghost signout" type="button" @click="signOut">
-          退出
-        </button>
+      <div class="foot">
+        <RouterLink class="nav-item quiet" to="/settings" active-class="active">
+          <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <path d="M2.2 5.5h11.6M2.2 10.5h11.6" />
+            <circle cx="10.6" cy="5.5" r="1.7" />
+            <circle cx="5.4" cy="10.5" r="1.7" />
+          </svg>
+          <span class="nav-text">设置</span>
+        </RouterLink>
+
+        <div class="account">
+          <span class="avatar" aria-hidden="true">{{ initial }}</span>
+          <span class="identity">
+            <span class="name">{{ username }}</span>
+            <span class="role">本地账户</span>
+          </span>
+          <button class="signout" type="button" title="退出登录" aria-label="退出登录" @click="signOut">
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path d="M6.2 2.6H3.5a.8.8 0 0 0-.8.8v9.2a.8.8 0 0 0 .8.8h2.7" />
+              <path d="M10.2 11.2l3-3.2-3-3.2M12.9 8H6" />
+            </svg>
+          </button>
+        </div>
       </div>
     </aside>
 
     <main class="content">
-      <slot />
+      <div class="content-inner">
+        <slot />
+      </div>
     </main>
   </div>
 </template>
 
 <style scoped>
 .shell {
+  /* 纸纹层是固定定位的伪元素，必须让外壳压在它上面 */
+  position: relative;
+  z-index: 1;
   display: grid;
-  grid-template-columns: 208px 1fr;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  height: 100%;
   min-height: 100%;
 }
+
+/* ---------------------------------- 侧边栏 --------------------------------- */
 
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 20px 14px;
+  gap: var(--sp-6);
+  padding: var(--sp-5) var(--sp-3) var(--sp-4);
   background: var(--bg-subtle);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--hairline);
 }
 
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 0 8px;
-  font-size: 14px;
+  color: var(--text);
+}
+
+.brand:hover {
+  text-decoration: none;
+}
+
+.mark {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  background: linear-gradient(155deg, var(--accent-soft), var(--accent-softer));
+  border: 1px solid hsl(var(--accent-h) 55% 30% / 14%);
+  border-radius: 9px;
+  box-shadow: var(--shadow-xs);
+  color: var(--accent);
+  transition:
+    transform var(--dur) var(--ease-spring),
+    box-shadow var(--dur) var(--ease);
+}
+
+.brand:hover .mark {
+  box-shadow: var(--shadow-sm);
+  transform: rotate(-3deg) scale(1.04);
+}
+
+.lockup {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.wordmark {
+  font-family: var(--font-display);
+  font-size: var(--fs-md);
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.024em;
+  line-height: 1.2;
+}
+
+.tagline {
+  color: var(--text-faint);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.1em;
+  line-height: 1.3;
 }
 
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+}
+
+.nav-label {
+  padding: 0 10px;
+  margin-bottom: 8px;
+  font-size: 10px;
+  letter-spacing: 0.13em;
 }
 
 .nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .nav-item:hover {
-  background: var(--bg-elevated);
+  background: hsl(220 14% 13% / 4%);
   color: var(--text);
   text-decoration: none;
 }
 
+.nav-item .icon {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  transition:
+    color var(--dur-fast) var(--ease),
+    transform var(--dur) var(--ease);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nav-item:hover .icon {
+  color: var(--text);
+  transform: translateY(-1px);
+}
+
 .nav-item.active {
-  background: var(--accent-soft);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
   color: var(--accent);
-  font-weight: 500;
+  font-weight: 550;
 }
 
-.footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: auto;
-  padding: 0 8px;
-  font-size: 12.5px;
-  color: var(--text-muted);
+.nav-item.active .icon {
+  color: var(--accent);
 }
 
-.user {
+/* 选中态另加一道左侧竖线：只靠背景色在有纸纹的底子上对比偏弱 */
+.nav-item.active::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 2px;
+  height: 15px;
+  background: var(--accent);
+  border-radius: 0 2px 2px 0;
+  content: '';
+  transform: translateY(-50%);
+}
+
+.nav-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* 底部区域：设置 + 账户卡。margin-top auto 把整组推到最下面，
+   侧边栏中间留出的空白是刻意的——它让上方导航有一个清晰的终点。 */
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: auto;
+}
+
+.nav-item.quiet {
+  font-size: var(--fs-sm);
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+}
+
+.avatar {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  background: var(--accent-soft);
+  border-radius: var(--radius-full);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.identity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.28;
+}
+
+.name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role {
+  color: var(--text-ghost);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.02em;
+}
+
 .signout {
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   background: transparent;
-  color: var(--text-muted);
-  font-size: 12.5px;
+  border: none;
+  border-radius: var(--radius-xs);
+  color: var(--text-ghost);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.signout svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .signout:hover {
-  background: var(--bg-elevated);
-  color: var(--text);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
+
+/* ---------------------------------- 主内容区 -------------------------------- */
 
 .content {
-  padding: 28px 32px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-@media (max-width: 720px) {
+.content-inner {
+  max-width: var(--content-max);
+  padding: var(--sp-8) var(--sp-10) var(--sp-16);
+  margin: 0 auto;
+}
+
+/* --------------------------------- 响应式 --------------------------------- */
+
+/* 中等宽度：收窄内边距，把水平空间让给内容本身 */
+@media (max-width: 1200px) {
+  .content-inner {
+    padding: var(--sp-6) var(--sp-6) var(--sp-12);
+  }
+}
+
+/* 窄屏：侧边栏变成顶部横条。
+   不再做抽屉——这个应用在手机上主要用来「看一眼今天要做什么」和
+   快速勾完成，三个导航项横排就够了，抽屉只是增加一层交互。
+
+   间距要算准：390px 减去左右 padding 32px，只剩 358px 要塞下
+   品牌 + 3 个图标 + 账户 + 退出。每一步都得省，否则会挤到一起。 */
+@media (max-width: 860px) {
   .shell {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .sidebar {
+    position: sticky;
+    z-index: 10;
+    top: 0;
     flex-direction: row;
     align-items: center;
-    gap: 12px;
-    padding: 10px 14px;
+    gap: var(--sp-2);
+    padding: 8px var(--sp-4);
     border-right: none;
-    border-bottom: 1px solid var(--border);
-    overflow-x: auto;
+    border-bottom: 1px solid var(--hairline);
+    /* 顶部条要挡住下方滚动的内容，必须是不透明底 */
+    background: color-mix(in srgb, var(--bg-subtle) 88%, transparent);
+    backdrop-filter: blur(12px) saturate(1.4);
+  }
+
+  .brand {
+    gap: 7px;
+    padding: 0;
+  }
+
+  .mark {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+  }
+
+  .tagline {
+    display: none;
+  }
+
+  .wordmark {
+    font-size: var(--fs-sm);
   }
 
   .nav {
     flex-direction: row;
-  }
-
-  .footer {
-    margin-top: 0;
+    gap: 1px;
     margin-left: auto;
-    padding: 0;
   }
 
-  .content {
-    padding: 20px 16px;
+  .nav-label {
+    display: none;
+  }
+
+  .nav-item {
+    gap: 6px;
+    min-height: 32px;
+    padding: 6px 8px;
+    font-size: var(--fs-sm);
+  }
+
+  .nav-item.active::before {
+    display: none;
+  }
+
+  .foot {
+    flex-direction: row;
+    align-items: center;
+    gap: 0;
+    margin-top: 0;
+  }
+
+  .nav-item.quiet {
+    padding: 7px 8px;
+  }
+
+  .nav-item.quiet .nav-text {
+    display: none;
+  }
+
+  .account {
+    padding: 2px;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  .identity {
+    display: none;
+  }
+
+  .content-inner {
+    padding: var(--sp-5) var(--sp-4) var(--sp-12);
+  }
+}
+
+/* 窄于 600px：品牌名也省掉，只留那枚印记。
+   但留下「我 / 全 / 回」这样的文字标签——纯图标导航在没有图标的
+   情况下会彻底找不到东西。 */
+@media (max-width: 600px) {
+  .wordmark {
+    display: none;
+  }
+
+  .brand {
+    gap: 0;
+  }
+}
+
+/* 极窄：三个导航项都只留图标 */
+@media (max-width: 460px) {
+  .nav-text {
+    display: none;
+  }
+
+  .nav-item {
+    padding: 7px 9px;
+  }
+
+  .sidebar {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-3);
   }
 }
 </style>

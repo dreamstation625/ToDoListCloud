@@ -1,70 +1,259 @@
-/* 设计令牌。浅色与深色两套，通过 data-theme 切换。 */
+/* ============================================================================
+   ToDoListCloud 设计系统 · Quiet Craft
+   ----------------------------------------------------------------------------
+   设计意图：这是一个单人使用的自托管任务管理工具，用户每天要在这里待很久。
+   所以基调不是「炫技」，而是「耐看」——像一本做得很好的纸质手账：
+   暖白纸面、墨色文字、一枚玉色印记。
+
+   三条原则：
+     1. 层级靠「尺度与留白」建立，不靠加框线。能用空隙区分的东西就不画线。
+     2. 色彩克制到只有一枚强调色。其余全是纸张的中性灰阶，带一点暖调，
+        避免冷灰在长时间阅读下产生的机械感。
+     3. 动效必须有物理感（快进慢出、轻微回弹），且任何一处都不得
+        阻碍操作。prefers-reduced-motion 下全部退化为瞬时切换。
+   ============================================================================ */
+
+/* ---------------------------------------------------------------------------
+   1. 设计令牌
+   --------------------------------------------------------------------------- */
 
 :root {
-  --bg: #ffffff;
-  --bg-subtle: #f6f7f9;
-  --bg-elevated: #ffffff;
-  --border: #e2e5ea;
-  --border-strong: #c8cdd6;
-  --text: #1a1d23;
-  --text-muted: #5c6470;
-  --text-faint: #8a919c;
-  --accent: #2f6fde;
-  --accent-hover: #2559b8;
-  --accent-soft: #eaf1fd;
-  --danger: #c9302c;
-  --danger-soft: #fdeceb;
-  --success: #1f7a44;
-  --warning: #9a6700;
-  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 4px 12px rgb(16 24 40 / 4%);
-  --radius: 8px;
+  /* ---- 纸面与墨色 -------------------------------------------------------
+     暖调中性色：hue 40（偏黄）配上极低饱和度。
+     纯灰会让界面显得廉价，带 3~4% 暖调立刻有「纸」的质感。 */
+  --paper: hsl(40 29% 98%);
+  --paper-raised: hsl(40 33% 99.4%);
+  --paper-sunken: hsl(40 20% 95.6%);
+  --paper-tint: hsl(40 24% 96.8%);
+  --ink: hsl(220 16% 13%);
+  --ink-soft: hsl(220 10% 34%);
+  --ink-faint: hsl(220 8% 52%);
+  --ink-ghost: hsl(220 8% 68%);
+
+  /* ---- 语义色（保持旧名兼容，组件无需改动） ---- */
+  --bg: var(--paper);
+  --bg-subtle: var(--paper-tint);
+  --bg-elevated: var(--paper-raised);
+  --bg-sunken: var(--paper-sunken);
+
+  --text: var(--ink);
+  --text-muted: var(--ink-soft);
+  --text-faint: var(--ink-faint);
+  --text-ghost: var(--ink-ghost);
+
+  /* ---- 细线 ----
+     两条：hairline 用于分隔（几乎看不见，只是呼吸），
+     border 用于需要被感知的边界（输入框、卡片）。 */
+  --hairline: hsl(220 14% 13% / 6%);
+  --border: hsl(220 14% 13% / 10%);
+  --border-strong: hsl(220 12% 13% / 18%);
+
+  /* ---- 玉色强调 -------------------------------------------------------
+     不是常见的企业蓝。翡翠绿在任务场景里语义也顺：生长、推进、完成。
+     对比度实测：白字在 hsl(172 68% 27%) 上约 5.3:1，达 AA。 */
+  --accent-h: 172;
+  --accent: hsl(var(--accent-h) 68% 27%);
+  --accent-hover: hsl(var(--accent-h) 68% 22%);
+  --accent-active: hsl(var(--accent-h) 68% 18%);
+  --accent-soft: hsl(var(--accent-h) 60% 94%);
+  --accent-softer: hsl(var(--accent-h) 55% 97%);
+  --accent-contrast: hsl(0 0% 100%);
+  --accent-ring: hsl(var(--accent-h) 68% 27% / 22%);
+
+  /* ---- 状态色 ---- */
+  --danger: hsl(2 66% 45%);
+  --danger-soft: hsl(2 78% 96%);
+  --danger-ring: hsl(2 66% 45% / 20%);
+  --success: hsl(152 58% 32%);
+  --success-soft: hsl(152 55% 95%);
+  --warning: hsl(32 84% 38%);
+  --warning-soft: hsl(38 90% 95%);
+  --info: hsl(214 72% 45%);
+  --info-soft: hsl(214 80% 96%);
+
+  /* ---- 阴影：分层柔和，模拟纸张轻微离桌 ----
+     单层大黑影是最容易露怯的做法，用「贴地小影 + 扩散大影」两层叠加。 */
+  --shadow-xs: 0 1px 2px hsl(220 20% 12% / 5%);
+  --shadow-sm: 0 1px 2px hsl(220 20% 12% / 5%), 0 2px 6px hsl(220 20% 12% / 4%);
+  --shadow: 0 1px 2px hsl(220 20% 12% / 5%), 0 4px 12px hsl(220 20% 12% / 6%);
+  --shadow-md: 0 2px 4px hsl(220 20% 12% / 5%), 0 8px 24px hsl(220 20% 12% / 8%);
+  --shadow-lg: 0 4px 8px hsl(220 20% 12% / 6%), 0 16px 48px hsl(220 20% 12% / 12%);
+  --shadow-inset: inset 0 1px 2px hsl(220 20% 12% / 5%);
+
+  /* ---- 圆角 ----
+     多数 8px，大面 14px。刻意不用超大圆角：那是消费级 App 的语言，
+     工具类需要更稳的矩形感。 */
+  --radius-xs: 4px;
   --radius-sm: 6px;
+  --radius: 9px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-full: 999px;
+
+  /* ---- 间距：4 的倍数，保持节奏 ---- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+  --sp-20: 80px;
+
+  /* ---- 字号 ----
+     跨度要够大才有层级。10~12 是元信息，13~14 是正文，
+     16~18 是小标题，24~32 是页面标题，40+ 是展示级。 */
+  --fs-2xs: 10.5px;
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-base: 13.5px;
+  --fs-md: 14.5px;
+  --fs-lg: 16px;
+  --fs-xl: 19px;
+  --fs-2xl: 24px;
+  --fs-3xl: 31px;
+  --fs-4xl: 40px;
+
+  /* ---- 字体 ----
+     中文正文必须用系统字体：自托管一套中文字重动辄 3~6MB，
+     对这个「单机、离线、快速启动」的场景不划算。
+     但通过字距与字重把它调出精致感。 */
+  --font-sans:
+    'Inter var', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text',
+    'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei UI',
+    'Microsoft YaHei', sans-serif;
+  /* 展示级标题用衬线，这是与「所有任务类 App 都用无衬线」拉开距离的关键一笔。
+     中文走宋体系（Songti），西文走 Georgia 系，两者气质接近。 */
+  --font-display:
+    'Iowan Old Style', 'Palatino Linotype', 'Source Han Serif SC', 'Noto Serif SC',
+    'Songti SC', 'STSong', Georgia, 'Times New Roman', serif;
+  --font-mono:
+    'SF Mono', 'Cascadia Mono', 'JetBrains Mono', 'Consolas', 'Liberation Mono', monospace;
+
+  /* ---- 动效 ----
+     settle：快进慢出，物件「落定」的手感。全站主曲线。
+     spring：带一点过冲，用于完成勾选这类需要一点愉悦感的动作。 */
+  --ease: cubic-bezier(0.22, 0.78, 0.28, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-instant: 90ms;
+  --dur-fast: 150ms;
+  --dur: 220ms;
+  --dur-slow: 340ms;
+  --dur-slower: 520ms;
+
+  --sidebar-w: 236px;
+  --content-max: 1180px;
+
   color-scheme: light;
 }
 
+/* ---------------------------------------------------------------------------
+   2. 深色主题
+   ---------------------------------------------------------------------------
+   深色不是把浅色反过来。要点：
+     - 底色用「带绿调的近黑」而非纯黑，纯黑在 OLED 上会有光晕
+     - 强调色要提亮（暗底上 hsl 27% 的绿几乎看不见）
+     - 阴影在深色里几乎无效，改用「边框提亮」来表达层级
+   --------------------------------------------------------------------------- */
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --bg: #16181d;
-    --bg-subtle: #1c1f26;
-    --bg-elevated: #21252d;
-    --border: #2e333d;
-    --border-strong: #414855;
-    --text: #e8eaee;
-    --text-muted: #9aa1ad;
-    --text-faint: #6f7783;
-    --accent: #6b9aff;
-    --accent-hover: #8ab0ff;
-    --accent-soft: #1e2a41;
-    --danger: #f07a74;
-    --danger-soft: #3a2222;
-    --success: #63c98a;
-    --warning: #d9a441;
-    --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 12px rgb(0 0 0 / 24%);
+    --paper: hsl(200 12% 8%);
+    --paper-raised: hsl(200 11% 11%);
+    --paper-sunken: hsl(200 14% 6%);
+    --paper-tint: hsl(200 11% 10%);
+    --ink: hsl(200 14% 93%);
+    --ink-soft: hsl(200 9% 68%);
+    --ink-faint: hsl(200 7% 50%);
+    --ink-ghost: hsl(200 6% 38%);
+
+    --hairline: hsl(200 20% 100% / 7%);
+    --border: hsl(200 20% 100% / 11%);
+    --border-strong: hsl(200 18% 100% / 20%);
+
+    --accent: hsl(var(--accent-h) 62% 52%);
+    --accent-hover: hsl(var(--accent-h) 62% 60%);
+    --accent-active: hsl(var(--accent-h) 62% 44%);
+    --accent-soft: hsl(var(--accent-h) 40% 17%);
+    --accent-softer: hsl(var(--accent-h) 35% 13%);
+    --accent-contrast: hsl(200 30% 8%);
+    --accent-ring: hsl(var(--accent-h) 62% 52% / 28%);
+
+    --danger: hsl(2 76% 64%);
+    --danger-soft: hsl(2 40% 17%);
+    --danger-ring: hsl(2 76% 64% / 26%);
+    --success: hsl(152 52% 52%);
+    --success-soft: hsl(152 35% 15%);
+    --warning: hsl(38 78% 58%);
+    --warning-soft: hsl(38 40% 16%);
+    --info: hsl(212 80% 66%);
+    --info-soft: hsl(212 40% 17%);
+
+    /* 深色下阴影换成「扩散式暗影」，靠大范围低透明度制造深度 */
+    --shadow-xs: 0 1px 2px hsl(0 0% 0% / 28%);
+    --shadow-sm: 0 1px 2px hsl(0 0% 0% / 30%), 0 2px 6px hsl(0 0% 0% / 22%);
+    --shadow: 0 1px 3px hsl(0 0% 0% / 34%), 0 6px 18px hsl(0 0% 0% / 26%);
+    --shadow-md: 0 2px 6px hsl(0 0% 0% / 36%), 0 10px 30px hsl(0 0% 0% / 30%);
+    --shadow-lg: 0 4px 12px hsl(0 0% 0% / 40%), 0 20px 56px hsl(0 0% 0% / 38%);
+    --shadow-inset: inset 0 1px 2px hsl(0 0% 0% / 30%);
+
     color-scheme: dark;
   }
 }
 
 :root[data-theme='dark'] {
-  --bg: #16181d;
-  --bg-subtle: #1c1f26;
-  --bg-elevated: #21252d;
-  --border: #2e333d;
-  --border-strong: #414855;
-  --text: #e8eaee;
-  --text-muted: #9aa1ad;
-  --text-faint: #6f7783;
-  --accent: #6b9aff;
-  --accent-hover: #8ab0ff;
-  --accent-soft: #1e2a41;
-  --danger: #f07a74;
-  --danger-soft: #3a2222;
-  --success: #63c98a;
-  --warning: #d9a441;
-  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 12px rgb(0 0 0 / 24%);
+  --paper: hsl(200 12% 8%);
+  --paper-raised: hsl(200 11% 11%);
+  --paper-sunken: hsl(200 14% 6%);
+  --paper-tint: hsl(200 11% 10%);
+  --ink: hsl(200 14% 93%);
+  --ink-soft: hsl(200 9% 68%);
+  --ink-faint: hsl(200 7% 50%);
+  --ink-ghost: hsl(200 6% 38%);
+
+  --hairline: hsl(200 20% 100% / 7%);
+  --border: hsl(200 20% 100% / 11%);
+  --border-strong: hsl(200 18% 100% / 20%);
+
+  --accent: hsl(var(--accent-h) 62% 52%);
+  --accent-hover: hsl(var(--accent-h) 62% 60%);
+  --accent-active: hsl(var(--accent-h) 62% 44%);
+  --accent-soft: hsl(var(--accent-h) 40% 17%);
+  --accent-softer: hsl(var(--accent-h) 35% 13%);
+  --accent-contrast: hsl(200 30% 8%);
+  --accent-ring: hsl(var(--accent-h) 62% 52% / 28%);
+
+  --danger: hsl(2 76% 64%);
+  --danger-soft: hsl(2 40% 17%);
+  --danger-ring: hsl(2 76% 64% / 26%);
+  --success: hsl(152 52% 52%);
+  --success-soft: hsl(152 35% 15%);
+  --warning: hsl(38 78% 58%);
+  --warning-soft: hsl(38 40% 16%);
+  --info: hsl(212 80% 66%);
+  --info-soft: hsl(212 40% 17%);
+
+  --shadow-xs: 0 1px 2px hsl(0 0% 0% / 28%);
+  --shadow-sm: 0 1px 2px hsl(0 0% 0% / 30%), 0 2px 6px hsl(0 0% 0% / 22%);
+  --shadow: 0 1px 3px hsl(0 0% 0% / 34%), 0 6px 18px hsl(0 0% 0% / 26%);
+  --shadow-md: 0 2px 6px hsl(0 0% 0% / 36%), 0 10px 30px hsl(0 0% 0% / 30%);
+  --shadow-lg: 0 4px 12px hsl(0 0% 0% / 40%), 0 20px 56px hsl(0 0% 0% / 38%);
+  --shadow-inset: inset 0 1px 2px hsl(0 0% 0% / 30%);
+
   color-scheme: dark;
 }
 
-* {
+/* ---------------------------------------------------------------------------
+   3. 基础重置与排版
+   --------------------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -75,32 +264,75 @@ body,
   margin: 0;
 }
 
+html {
+  /* 锚点跳转与程序化滚动都带上缓动，避免生硬跳跃 */
+  scroll-behavior: smooth;
+  text-size-adjust: 100%;
+}
+
 body {
   background: var(--bg);
   color: var(--text);
-  font-family:
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    'Noto Sans CSC',
-    'Microsoft YaHei',
-    sans-serif;
-  font-size: 14px;
-  line-height: 1.6;
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  line-height: 1.62;
+  /* 字体渲染微调：让中文在小字号下不至于糊成一团 */
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-synthesis-weight: none;
+  text-rendering: optimizeLegibility;
+  /* 数字使用等宽字形，时间与计数在列表里才对得齐 */
+  font-variant-numeric: tabular-nums;
+  /* 深链接在高亮（选区）和移动端点击时不出现灰色方块 */
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 纸纹。极轻的噪点，肉眼几乎注意不到，但纯色大面积会「死」，
+   加一层噪点后界面立刻有材质感。用内联 SVG 不增加请求。 */
+body::before {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.42'/%3E%3C/svg%3E");
+  opacity: 0.028;
+  content: '';
+  pointer-events: none;
+}
+
+:root[data-theme='dark'] body::before {
+  opacity: 0.05;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  font-weight: 600;
+  line-height: 1.24;
+  /* 大字号必须收紧字距，否则中文会显得松散廉价 */
+  letter-spacing: -0.018em;
+  text-wrap: balance;
+}
+
+p {
+  margin: 0;
+  text-wrap: pretty;
 }
 
 a {
   color: var(--accent);
   text-decoration: none;
+  transition: color var(--dur-fast) var(--ease);
 }
 
 a:hover {
-  text-decoration: underline;
+  color: var(--accent-hover);
 }
 
 button {
   font: inherit;
+  color: inherit;
   cursor: pointer;
 }
 
@@ -111,78 +343,433 @@ select {
   color: inherit;
 }
 
-/* 通用控件样式，避免每个页面重复声明。 */
+/* 全局焦点环：只在键盘导航时出现，且形状跟随圆角。
+   默认的 outline 是直角，在圆角元素上会很突兀。 */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+/* 滚动条：细，且默认几乎透明，悬停才显现 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-full);
+  background-clip: padding-box;
+  background-color: var(--border-strong);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-ghost);
+}
+
+/* ---------------------------------------------------------------------------
+   4. 通用控件
+   --------------------------------------------------------------------------- */
+
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .field > label {
-  font-size: 13px;
   color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  letter-spacing: 0.005em;
 }
 
 .input {
   width: 100%;
   padding: 9px 12px;
-  background: var(--bg);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  transition: border-color 0.15s;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.input::placeholder {
+  color: var(--text-ghost);
+}
+
+.input:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-ghost);
 }
 
 .input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  /* 双层焦点：内圈实色 + 外圈柔光，比单纯加粗边框更精致 */
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
+.input:disabled {
+  background: var(--bg-sunken);
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+select.input {
+  /* 自绘箭头：系统箭头在不同平台差异极大，破坏一致性 */
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5L6 8l3.5-3.5' fill='none' stroke='%238a919c' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  appearance: none;
+}
+
+textarea.input {
+  min-height: 88px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+/* ---- 按钮 ---- */
 .btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 9px 16px;
+  gap: var(--sp-2);
+  padding: 8px 16px;
+  overflow: hidden;
+  background: var(--accent);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #fff;
-  font-weight: 500;
-  transition: background 0.15s;
+  box-shadow:
+    0 1px 2px hsl(220 20% 12% / 10%),
+    inset 0 1px 0 hsl(0 0% 100% / 12%);
+  color: var(--accent-contrast);
+  font-size: var(--fs-base);
+  font-weight: 550;
+  letter-spacing: 0.002em;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 
 .btn:hover:not(:disabled) {
   background: var(--accent-hover);
+  box-shadow:
+    0 2px 6px hsl(220 20% 12% / 14%),
+    inset 0 1px 0 hsl(0 0% 100% / 12%);
+}
+
+/* 按下时轻微下沉：这是「按到了实体键」的触觉暗示 */
+.btn:active:not(:disabled) {
+  background: var(--accent-active);
+  box-shadow: inset 0 1px 3px hsl(220 30% 8% / 22%);
+  transform: translateY(0.5px) scale(0.988);
 }
 
 .btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
+  /* 禁用态去掉立体感，避免「看起来还能按」 */
+  box-shadow: none;
+}
+
+/* 主按钮上掠过的一道光。只在悬停时跑一次，不循环。
+   这是很轻的一笔，但会让按钮从「色块」变成「有表面的东西」。 */
+.btn::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 45%;
+  background: linear-gradient(100deg, transparent, hsl(0 0% 100% / 22%), transparent);
+  content: '';
+  pointer-events: none;
+  transform: skewX(-18deg);
+  transition: left var(--dur-slower) var(--ease-out);
+}
+
+.btn:hover:not(:disabled)::after {
+  left: 115%;
 }
 
 .btn-ghost {
   background: transparent;
+  box-shadow: none;
   color: var(--text-muted);
   border-color: var(--border);
 }
 
 .btn-ghost:hover:not(:disabled) {
   background: var(--bg-subtle);
+  box-shadow: none;
   color: var(--text);
+  border-color: var(--border-strong);
 }
 
-.alert {
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text);
-  font-size: 13px;
+.btn-ghost:active:not(:disabled) {
+  background: var(--bg-sunken);
+  box-shadow: none;
+  transform: none;
 }
 
-.alert-error {
-  border-color: var(--danger);
-  background: var(--danger-soft);
+.btn-ghost::after {
+  display: none;
+}
+
+/* ---- 危险动作 ----
+   只有「确认删除」这类不可逆的操作才配红色。做成描边而非实心：
+   实心红按钮在页面里太抢眼，会诱导用户去点。 */
+.btn.danger {
+  border-color: hsl(2 60% 45% / 28%);
   color: var(--danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn.danger:active:not(:disabled) {
+  background: hsl(2 78% 92%);
+  box-shadow: inset 0 1px 2px hsl(2 60% 40% / 14%);
+}
+
+/* ---- 提示条 ---- */
+.alert {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+/* 左侧一道 3px 色条而不是整框染红：信息层级更清楚，也不刺眼 */
+.alert-error {
+  padding-left: 10px;
+  background: var(--danger-soft);
+  border-color: transparent;
+  border-left: 3px solid var(--danger);
+  color: var(--danger);
+}
+
+.alert-success {
+  padding-left: 10px;
+  background: var(--success-soft);
+  border-color: transparent;
+  border-left: 3px solid var(--success);
+  color: var(--success);
+}
+
+/* ---- 徽标与胶囊 ---- */
+.chip {
+  padding: 4px 11px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 450;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.chip:active {
+  transform: scale(0.96);
+}
+
+.chip.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 550;
+}
+
+/* ---- 展示级标题 ----
+   这一层是整套设计里最有辨识度的部分：衬线 + 极大的字号 + 极紧的字距。
+   用在每个页面的主标题上，让「翻开一页」有仪式感。 */
+.display {
+  font-family: var(--font-display);
+  font-size: var(--fs-3xl);
+  font-weight: 500;
+  line-height: 1.16;
+  letter-spacing: -0.028em;
+}
+
+.eyebrow {
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+/* ---- 空状态 ---- */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-16) var(--sp-6);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.empty-title {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.empty-hint {
+  max-width: 34ch;
+  color: var(--text-faint);
+  font-size: var(--fs-base);
+  line-height: 1.65;
+}
+
+/* ---------------------------------------------------------------------------
+   5. 动效工具类
+   --------------------------------------------------------------------------- */
+
+@keyframes fade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes check-pop {
+  0% {
+    transform: scale(1);
+  }
+
+  40% {
+    transform: scale(0.86);
+  }
+
+  72% {
+    transform: scale(1.1);
+  }
+
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -160% 0;
+  }
+
+  to {
+    background-position: 260% 0;
+  }
+}
+
+.anim-fade-rise {
+  animation: fade-rise var(--dur-slow) var(--ease-out) both;
+}
+
+.anim-scale-in {
+  animation: scale-in var(--dur) var(--ease-out) both;
+}
+
+/* 骨架屏：比转圈更少的焦虑感，也更贴现代审美 */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-subtle) 0%,
+    var(--bg-sunken) 42%,
+    var(--bg-subtle) 84%
+  );
+  background-size: 220% 100%;
+  border-radius: var(--radius-xs);
+  animation: shimmer 1.5s var(--ease) infinite;
+}
+
+/* ---------------------------------------------------------------------------
+   6. 无障碍：尊重系统设置
+   ---------------------------------------------------------------------------
+   不是「尽量减弱」而是「直接关掉」：前庭功能敏感的用户看到位移会眩晕，
+   这里保留颜色与透明度的瞬时变化即可，不影响任何可用性。
+   --------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .btn::after {
+    display: none;
+  }
 }

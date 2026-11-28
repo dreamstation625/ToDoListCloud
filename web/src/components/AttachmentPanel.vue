@@ -98,7 +98,7 @@ function onDrop(e: DragEvent) {
   void upload(e.dataTransfer?.files ?? null)
 }
 
-/** 下载走原生链接，不需要 jS 介入。 */
+/** 下载走原生链接，不需要 JS 介入。 */
 function downloadUrl(a: Attachment): string {
   return a.url ?? `/api/v1/attachments/${a.id}`
 }
@@ -109,7 +109,7 @@ function previewUrl(a: Attachment): string {
 
 const kindOf = (a: Attachment) => previewKind(a.mediaType)
 
-const canPreview = computed(() => (a: Attachment) => a.previewState === 'ready' && !!a.previewUrl)
+const canPreview = (a: Attachment) => a.previewState === 'ready' && !!a.previewUrl
 
 /** 预览状态的说明文字。 */
 function stateLabel(a: Attachment): string {
@@ -164,8 +164,11 @@ function togglePreview(a: Attachment) {
 <template>
   <div class="att">
     <div class="att-head">
-      <span class="label">附件</span>
-      <button v-if="!readonly" class="btn btn-ghost sm" type="button" :disabled="uploading" @click="pick">
+      <span class="field-label">附件</span>
+      <button v-if="!readonly" class="add-btn" type="button" :disabled="uploading" @click="pick">
+        <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
+          <path d="M7 2.8v8.4M2.8 7h8.4" />
+        </svg>
         {{ uploading ? '上传中…' : '添加文件' }}
       </button>
     </div>
@@ -184,7 +187,8 @@ function togglePreview(a: Attachment) {
       @drop.prevent="onDrop"
     >
       <p v-if="!hasItems" class="drop-hint">
-        {{ readonly ? '没有附件' : '把文件拖到这里，或点「添加文件」。支持粘贴截图到正文。' }}
+        <template v-if="readonly">没有附件</template>
+        <template v-else>拖文件到这里，或点「添加文件」。截图可以直接粘到正文。</template>
       </p>
 
       <ul v-else class="list">
@@ -203,17 +207,10 @@ function togglePreview(a: Attachment) {
             }}</span>
             <span class="name" :title="a.name">{{ a.name }}</span>
             <span class="size">{{ formatBytes(a.sizeBytes) }}</span>
-            <span v-if="stateLabel(a)" class="state" :data-s="a.previewState">{{
-              stateLabel(a)
-            }}</span>
+            <span v-if="stateLabel(a)" class="state" :data-s="a.previewState">{{ stateLabel(a) }}</span>
 
             <span class="tools">
-              <button
-                v-if="a.previewState === 'ready'"
-                class="mini"
-                type="button"
-                @click="togglePreview(a)"
-              >
+              <button v-if="a.previewState === 'ready'" class="mini" type="button" @click="togglePreview(a)">
                 {{ previewing === a.id ? '收起' : '预览' }}
               </button>
               <!-- 预览不可用时也要能用，这正是「转换失败或格式不支持时可以下载原文件」 -->
@@ -227,9 +224,7 @@ function togglePreview(a: Attachment) {
               >
                 插入
               </button>
-              <button v-if="!readonly" class="mini danger" type="button" @click="remove(a)">
-                移除
-              </button>
+              <button v-if="!readonly" class="mini danger" type="button" @click="remove(a)">移除</button>
             </span>
           </div>
 
@@ -272,99 +267,141 @@ function togglePreview(a: Attachment) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--sp-2);
 }
 
-.label {
+.field-label {
   color: var(--text-faint);
-  font-size: 11.5px;
-  letter-spacing: 0.04em;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-.sm {
-  padding: 3px 10px;
-  font-size: 12px;
+/* 「添加文件」是次要动作，做成幽灵按钮而不是实心：
+   这一屏的主按钮是底部的「保存」 */
+.add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
+.add-btn svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.6;
+}
+
+.add-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 虚线意味着「可投放」，实线会看起来像已经填满的区域 */
 .drop {
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-sm);
   padding: 6px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
 .drop.over {
   border-color: var(--accent);
-  background: var(--accent-soft);
+  border-style: solid;
+  background: var(--accent-softer);
 }
 
 .drop.empty {
-  padding: 12px 8px;
+  padding: 14px 10px;
 }
 
 .drop-hint {
   margin: 0;
-  color: var(--text-faint);
-  font-size: 12px;
-  line-height: 1.5;
+  color: var(--text-ghost);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
   text-align: center;
 }
 
 .list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .item {
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
 .item:hover {
-  background: var(--bg-subtle);
+  background: hsl(220 14% 13% / 3.6%);
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 4px;
+  gap: 7px;
+  padding: 4px 5px;
 }
 
 .icon {
   flex: none;
-  width: 26px;
+  width: 24px;
   padding: 1px 0;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 3px;
   color: var(--text-faint);
-  font-size: 10px;
+  font-size: 9.5px;
   text-align: center;
+}
+
+/* 图片和视频用强调色标记，其余保持中性——一屏附件的类型一眼可辨 */
+.icon[data-kind='image'],
+.icon[data-kind='video'] {
+  border-color: hsl(var(--accent-h) 55% 40% / 20%);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .name {
   flex: 1;
   overflow: hidden;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .size {
   flex: none;
-  color: var(--text-faint);
-  font-size: 11.5px;
+  color: var(--text-ghost);
+  font-size: var(--fs-2xs);
 }
 
 .state {
   flex: none;
   padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-2xs);
 }
 
 .state[data-s='pending'] {
@@ -378,19 +415,28 @@ function togglePreview(a: Attachment) {
 }
 
 .state[data-s='unsupported'] {
-  background: var(--bg);
+  background: var(--bg-sunken);
   color: var(--text-faint);
 }
 
 .tools {
   display: flex;
   flex: none;
-  gap: 2px;
+  gap: 1px;
   opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
-.item:hover .tools {
+.item:hover .tools,
+.item:focus-within .tools {
   opacity: 1;
+}
+
+/* 触屏没有 hover，附件操作必须常驻可见 */
+@media (hover: none) {
+  .tools {
+    opacity: 0.7;
+  }
 }
 
 .mini {
@@ -399,8 +445,11 @@ function togglePreview(a: Attachment) {
   border: none;
   border-radius: 3px;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   text-decoration: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .mini:hover {
@@ -413,28 +462,28 @@ function togglePreview(a: Attachment) {
 }
 
 .preview {
-  padding: 6px 4px 10px 36px;
+  padding: 4px 4px 10px 36px;
 }
 
 .preview img {
   max-width: 100%;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 
 .preview video,
 .preview embed,
 .preview iframe {
   width: 100%;
-  height: 320px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  height: 300px;
   background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
 }
 
 .hint {
   margin: 0;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 .hidden {

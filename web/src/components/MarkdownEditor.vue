@@ -378,20 +378,31 @@ onBeforeUnmount(destroy)
 <template>
   <div class="md">
     <div class="md-head">
-      <div class="modes">
+      <!-- 模式切换用分段控件而不是两个独立胶囊：
+           它们是互斥的两选一，分段控件天然表达这一点。 -->
+      <div class="modes" role="group" aria-label="编辑模式">
         <button
-          class="chip"
+          class="mode"
           type="button"
           :class="{ on: mode === 'wysiwyg' }"
+          :aria-pressed="mode === 'wysiwyg'"
           @click="switchMode('wysiwyg')"
         >
           所见即所得
         </button>
-        <button class="chip" type="button" :class="{ on: mode === 'sv' }" @click="switchMode('sv')">
+        <button
+          class="mode"
+          type="button"
+          :class="{ on: mode === 'sv' }"
+          :aria-pressed="mode === 'sv'"
+          @click="switchMode('sv')"
+        >
           源码 / 预览
         </button>
       </div>
-      <span v-if="uploading" class="hint">上传中…</span>
+      <Transition name="fade">
+        <span v-if="uploading" class="hint">上传中…</span>
+      </Transition>
     </div>
 
     <!--
@@ -416,55 +427,79 @@ onBeforeUnmount(destroy)
 .md {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .md-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
+
+/* ---- 模式切换：分段控件 ---- */
 
 .modes {
-  display: flex;
-  gap: 6px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-sunken);
+  border-radius: var(--radius-sm);
 }
 
-.chip {
+.mode {
   padding: 3px 10px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--text-muted);
-  font-size: 12px;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
-.chip.on {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+.mode:hover:not(.on) {
+  color: var(--text);
+}
+
+.mode.on {
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+  color: var(--text);
+  font-weight: 550;
 }
 
 .hint {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--fs-xs);
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
 }
 
 .fallback {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .err {
   margin: 0;
   padding: 8px 10px;
-  background: var(--danger-soft, #fdecec);
-  border: 1px solid var(--danger, #d9534f);
+  background: var(--danger-soft);
+  border-left: 3px solid var(--danger);
   border-radius: var(--radius-sm);
-  color: var(--danger-text, #a33);
-  font-size: 12.5px;
+  color: var(--danger);
+  font-size: var(--fs-sm);
 }
 
 .ta {
@@ -476,26 +511,59 @@ onBeforeUnmount(destroy)
   border-radius: var(--radius-sm);
   color: var(--text);
   font-family: inherit;
-  font-size: 13.5px;
-  line-height: 1.6;
+  font-size: var(--fs-base);
+  line-height: 1.7;
   resize: vertical;
 }
 
 /*
-  高度交给 Vditor 自己管（配置里设了 height），这里只保证宽度铺满
-  且边框跟主题一致。Vditor 会往这个容器里塞自己的 .vditor 节点。
+  高度交给 Vditor 自己管（配置里设了 height），这里只保证宽度铺满、
+  边框圆角跟主题一致。Vditor 会往这个容器里塞自己的 .vditor 节点。
 */
 .md-host {
   width: 100%;
 }
 
 .md-host :deep(.vditor) {
-  border-radius: var(--radius-sm);
   background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+/* 聚焦时整块编辑器加一圈柔光，和输入框是同一套语言 */
+.md-host :deep(.vditor:focus-within) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+/* 工具栏分隔线与按钮悬停统一到设计令牌，别用 Vditor 自带的蓝 */
+.md-host :deep(.vditor-toolbar) {
+  padding: 0 6px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.md-host :deep(.vditor-toolbar__item button) {
+  color: var(--text-muted);
+}
+
+.md-host :deep(.vditor-toolbar__item button:hover) {
+  background: var(--bg-sunken);
+  color: var(--accent);
 }
 
 .md-host :deep(.vditor-reset) {
-  font-size: 13.5px;
+  font-size: var(--fs-base);
+  line-height: 1.75;
+}
+
+.md-host :deep(.vditor-reset h1),
+.md-host :deep(.vditor-reset h2),
+.md-host :deep(.vditor-reset h3) {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.02em;
 }
 
 /*

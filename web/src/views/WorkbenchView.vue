@@ -28,6 +28,8 @@ const savingViewBusy = ref(false)
 const saveViewName = ref('')
 const saveViewErr = ref('')
 const saveViewInput = ref<HTMLInputElement | null>(null)
+/* 手机上项目树的展开状态。桌面端 CSS 直接忽略它。 */
+const treeOpen = ref(false)
 
 /*
   autofocus 属性只在页面初次挂载时生效，这个输入框是 v-if 后来插进 DOM 的，
@@ -129,45 +131,83 @@ async function saveCurrentView() {
 const statusOrder: TaskStatus[] = ['not_started', 'in_progress']
 const openTasks = computed(() => wb.tasks.filter((t) => statusOrder.includes(t.status)))
 const closedTasks = computed(() => wb.tasks.filter((t) => !statusOrder.includes(t.status)))
+
+/*
+  空状态要分两种说法：「还没有任务」和「筛不到任务」。
+  同一个「这里没有任务」，在用户刚设了三个筛选条件时是误导——
+  他会以为数据丢了。
+*/
+const hasActiveFilter = computed(() => {
+  const f = wb.filter
+  return Boolean(
+    f.search ||
+      f.status?.length ||
+      f.labels?.length ||
+      f.overdue ||
+      f.priority !== undefined ||
+      f.from ||
+      f.to,
+  )
+})
 </script>
 
 <template>
   <AppShell>
     <div class="work">
       <!-- 左栏：项目树 + 保存视图 -->
-      <aside class="left">
-        <ProjectTree ref="treeRef" />
-        <SavedViewList :active-id="activeViewID" @apply="applyView" />
+      <aside class="left" :class="{ open: treeOpen }">
+        <!--
+          手机上项目树默认收起：一屏高度只有 844px，项目树一展开就吃掉
+          大半屏，用户得先滚过整棵项目树才能看到任务——而任务才是他
+          打开这一页的目的。桌面端这个按钮不显示。
+        -->
+        <button
+          class="tree-toggle"
+          type="button"
+          :aria-expanded="treeOpen"
+          @click="treeOpen = !treeOpen"
+        >
+          <span class="eyebrow">项目与视图</span>
+          <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true" :class="{ fold: !treeOpen }">
+            <path d="M3.2 5.4L7 9.2l3.8-3.8" />
+          </svg>
+        </button>
 
-        <form v-if="savingView" class="save-view" @submit.prevent="saveCurrentView">
-          <input
-            ref="saveViewInput"
-            v-model="saveViewName"
-            class="input tiny"
-            type="text"
-            maxlength="60"
-            placeholder="视图名称"
-            aria-label="视图名称"
-            @keydown.esc="savingView = false"
-          />
-          <!--
-            必须有可见的提交按钮。只有「回车保存」时，用鼠标操作的
-            用户（尤其触屏）根本提交不了；而且 placeholder 里那句
-            提示不会一直显示，输入内容后就消失了。
-          -->
-          <div class="save-actions">
-            <button class="btn sm" type="submit" :disabled="savingViewBusy || !saveViewName.trim()">
-              {{ savingViewBusy ? '保存中…' : '保存' }}
-            </button>
-            <button class="btn btn-ghost sm" type="button" @click="savingView = false">取消</button>
-          </div>
-          <p v-if="saveViewErr" class="err">{{ saveViewErr }}</p>
-        </form>
+        <div class="left-body">
+          <ProjectTree ref="treeRef" />
+          <SavedViewList :active-id="activeViewID" @apply="applyView" />
+
+          <form v-if="savingView" class="save-view anim-scale-in" @submit.prevent="saveCurrentView">
+            <input
+              ref="saveViewInput"
+              v-model="saveViewName"
+              class="input tiny"
+              type="text"
+              maxlength="60"
+              placeholder="视图名称"
+              aria-label="视图名称"
+              @keydown.esc="savingView = false"
+            />
+            <!--
+              必须有可见的提交按钮。只有「回车保存」时，用鼠标操作的
+              用户（尤其触屏）根本提交不了；而且 placeholder 里那句
+              提示不会一直显示，输入内容后就消失了。
+            -->
+            <div class="save-actions">
+              <button class="btn sm" type="submit" :disabled="savingViewBusy || !saveViewName.trim()">
+                {{ savingViewBusy ? '保存中…' : '保存' }}
+              </button>
+              <button class="btn btn-ghost sm" type="button" @click="savingView = false">取消</button>
+            </div>
+            <p v-if="saveViewErr" class="err">{{ saveViewErr }}</p>
+          </form>
+        </div>
       </aside>
 
       <!-- 中栏：任务列表 -->
       <main class="center">
         <header class="head">
+          <p class="eyebrow head-eyebrow">{{ wb.filter.projectId ? '项目' : '工作台' }}</p>
           <h1>{{ headingTitle }}</h1>
         </header>
 
@@ -183,35 +223,61 @@ const closedTasks = computed(() => wb.tasks.filter((t) => !statusOrder.includes(
 
         <p v-if="wb.error" class="alert alert-error">{{ wb.error }}</p>
 
-        <div v-if="!wb.loading && !wb.tasks.length" class="empty">
-          <p>这里还没有任务。</p>
-          <p class="dim">在上面输入标题回车，就能建一条。</p>
+        <!-- 空状态不是一句「没有数据」就完事：给出下一步该做什么，
+             并用图标让这块空白有个视觉落点。 -->
+        <div v-if="!wb.loading && !wb.tasks.length" class="empty anim-fade-rise">
+          <svg class="empty-mark" viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">
+            <rect x="8.5" y="10.5" width="31" height="27" rx="4" />
+            <path d="M15 19.5h13M15 25.5h9M15 31h5.5" />
+            <path d="M28.5 32.5l3.5 3.5 6-7" class="tick" />
+          </svg>
+          <p class="empty-title">这一页还是空的</p>
+          <p class="empty-hint">
+            <template v-if="hasActiveFilter">
+              当前条件没筛出任务。放宽筛选或换个项目看看。
+            </template>
+            <template v-else>
+              在上面的输入框写下第一件事，回车即可建好。之后再慢慢补细节。
+            </template>
+          </p>
+        </div>
+
+        <!-- 骨架屏：加载时不闪一片空白，也不出现跳动 -->
+        <div v-if="wb.loading && !wb.tasks.length" class="skeleton-list" aria-hidden="true">
+          <div v-for="i in 6" :key="i" class="skeleton-row">
+            <span class="skeleton dot" />
+            <span class="skeleton line" :style="{ width: `${[62, 78, 48, 84, 55, 70][i - 1]}%` }" />
+          </div>
         </div>
 
         <section v-if="openTasks.length" class="group">
-          <h2 class="group-title">未完成 {{ openTasks.length }}</h2>
-          <TaskRow
-            v-for="t in openTasks"
-            :key="t.id"
-            :task="t"
-            show-project
-            @complete="complete"
-            @reopen="reopen"
-            @open="selected = $event"
-          />
+          <h2 class="group-title">未完成 · {{ openTasks.length }}</h2>
+          <TransitionGroup name="row" tag="div" class="rows">
+            <TaskRow
+              v-for="t in openTasks"
+              :key="t.id"
+              :task="t"
+              show-project
+              @complete="complete"
+              @reopen="reopen"
+              @open="selected = $event"
+            />
+          </TransitionGroup>
         </section>
 
         <section v-if="closedTasks.length" class="group">
-          <h2 class="group-title">已完成与已取消 {{ closedTasks.length }}</h2>
-          <TaskRow
-            v-for="t in closedTasks"
-            :key="t.id"
-            :task="t"
-            show-project
-            @complete="complete"
-            @reopen="reopen"
-            @open="selected = $event"
-          />
+          <h2 class="group-title">已完成与已取消 · {{ closedTasks.length }}</h2>
+          <TransitionGroup name="row" tag="div" class="rows">
+            <TaskRow
+              v-for="t in closedTasks"
+              :key="t.id"
+              :task="t"
+              show-project
+              @complete="complete"
+              @reopen="reopen"
+              @open="selected = $event"
+            />
+          </TransitionGroup>
         </section>
 
         <button
@@ -221,7 +287,7 @@ const closedTasks = computed(() => wb.tasks.filter((t) => !statusOrder.includes(
           :disabled="wb.loading"
           @click="wb.loadMore()"
         >
-          加载更多
+          {{ wb.loading ? '加载中…' : '加载更多' }}
         </button>
       </main>
 
@@ -241,28 +307,49 @@ const closedTasks = computed(() => wb.tasks.filter((t) => !statusOrder.includes(
 .work {
   display: grid;
   /*
-   * 详情栏从 320px 放宽到 420px。
+   * 详情栏 420px。
    *
    * 原因很具体：正文编辑器（Vditor）在 320px 减去两侧 padding 后只剩
    * 约 240px 可用宽度，工具栏被挤成两行，所见表里表格完全看不见，
    * 源码/预览分屏两边各约 120px——那个宽度下分屏没有意义。
    * 详情是这个应用最重的编辑动作，宁可让中间的列表窄一点。
    */
-  grid-template-columns: 208px minmax(0, 1fr) 420px;
-  gap: 20px;
+  grid-template-columns: 184px minmax(0, 1fr) 420px;
+  gap: var(--sp-5);
   align-items: start;
 }
 
 .work:has(> .center:last-child) {
-  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-columns: 184px minmax(0, 1fr);
 }
 
+/* 左栏与列表之间画一条发丝线。
+   这里的取舍是：两列文字紧挨着且都是左对齐的列表，光靠间距分不开，
+   扫视时会互相串行。一条 1px、透明度 6% 的线足以分开，又不至于
+   变成「表格化的界面」。 */
 .left {
+  position: sticky;
+  top: var(--sp-6);
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  position: sticky;
-  top: 0;
+  gap: var(--sp-5);
+  /* 项目多到超出一屏时，左栏自己滚，不带着中间列表一起走 */
+  max-height: calc(100vh - var(--sp-12));
+  padding-right: var(--sp-4);
+  overflow-y: auto;
+  border-right: 1px solid var(--hairline);
+  overscroll-behavior: contain;
+}
+
+/* 折叠按钮只在窄屏出现，桌面端项目树常驻 */
+.tree-toggle {
+  display: none;
+}
+
+.left-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
 }
 
 .center {
@@ -270,96 +357,261 @@ const closedTasks = computed(() => wb.tasks.filter((t) => !statusOrder.includes(
 }
 
 .head {
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-4);
 }
 
 h1 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  font-family: var(--font-display);
+  font-size: var(--fs-2xl);
+  font-weight: 500;
+  letter-spacing: -0.026em;
+  line-height: 1.2;
 }
 
 .group {
-  margin-bottom: 18px;
+  margin-bottom: var(--sp-5);
 }
 
 .group-title {
-  margin: 0 0 4px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
   padding: 0 10px;
+  margin: 0 0 var(--sp-1);
   color: var(--text-faint);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* 分组标题右侧拖一条渐隐细线，把「分组」这件事视觉上封口 */
+.group-title::after {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--hairline), transparent);
+  content: '';
 }
 
 .empty {
-  padding: 40px 0;
-  color: var(--text-muted);
-  text-align: center;
+  padding: var(--sp-16) var(--sp-6);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
 }
 
 .empty .dim {
   color: var(--text-faint);
-  font-size: 13px;
+  font-size: var(--fs-base);
+}
+
+.empty-mark {
+  margin-bottom: var(--sp-1);
+  color: var(--text-ghost);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+
+.empty-mark .tick {
+  color: var(--accent);
+  stroke: var(--accent);
+}
+
+/* 骨架屏与本体的行高、缩进保持一致，加载完成后不会跳一下 */
+.skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+}
+
+.skeleton.dot {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+}
+
+.skeleton.line {
+  height: 11px;
+  border-radius: var(--radius-xs);
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* 列表项的进出。删除/完成时行会「收回」，新增时从上往下展开，
+   比整块重绘更能让人看清发生了什么。 */
+.row-enter-active {
+  transition:
+    opacity var(--dur) var(--ease-out),
+    transform var(--dur) var(--ease-out);
+}
+
+.row-leave-active {
+  position: absolute;
+  width: 100%;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.row-enter-from {
+  opacity: 0;
+  transform: translateY(-5px);
+}
+
+.row-leave-to {
+  opacity: 0;
+  transform: translateX(10px);
+}
+
+.row-move {
+  transition: transform var(--dur) var(--ease);
 }
 
 .more {
   width: 100%;
-  margin-top: 8px;
+  margin-top: var(--sp-2);
 }
 
 .save-view {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
   padding: 0 10px;
 }
 
 .save-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .sm {
   padding: 5px 12px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 
 .tiny {
-  padding: 5px 8px;
-  font-size: 12.5px;
+  padding: 6px 9px;
+  font-size: var(--fs-sm);
 }
 
 .err {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
-@media (max-width: 1080px) {
-  .work {
-    grid-template-columns: 180px minmax(0, 1fr);
+@media (max-width: 1240px) {
+  .work,
+  .work:has(> .center:last-child) {
+    grid-template-columns: 164px minmax(0, 1fr);
   }
 
   /* 窄屏时详情挤掉列表会更难用，改成浮在上层由用户主动关闭。 */
   .work > :last-child:not(.center) {
     position: fixed;
+    z-index: 30;
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(360px, 92vw);
-    z-index: 20;
-    box-shadow: var(--shadow);
+    width: min(400px, 92vw);
+    max-height: none;
+    box-shadow: var(--shadow-lg);
+    animation: slide-in var(--dur) var(--ease-out) both;
+  }
+
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(18px);
+    }
+
+    to {
+      opacity: 1;
+      transform: none;
+    }
   }
 }
 
-@media (max-width: 720px) {
-  .work {
-    grid-template-columns: 1fr;
+@media (max-width: 860px) {
+  .work,
+  .work:has(> .center:last-child) {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .left {
     position: static;
+    max-height: none;
+    padding-right: 0;
+    padding-bottom: var(--sp-3);
+    border-right: none;
+    border-bottom: 1px solid var(--hairline);
+    overflow-y: visible;
+  }
+
+  /* 折叠按钮：一行「项目与视图」加箭头，36px 高，够点 */
+  .tree-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    width: 100%;
+    padding: 8px 10px;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    transition: background-color var(--dur-fast) var(--ease);
+  }
+
+  .tree-toggle:hover {
+    background: hsl(220 14% 13% / 4%);
+  }
+
+  .tree-toggle svg {
+    flex: 0 0 auto;
+    color: var(--text-ghost);
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.5;
+    transition: transform var(--dur) var(--ease);
+  }
+
+  .tree-toggle svg.fold {
+    transform: rotate(-90deg);
+  }
+
+  /* 收起时高度归零，但保留 transition 让它滑出来而不是闪出来 */
+  .left-body {
+    max-height: 0;
+    padding-top: 0;
+    overflow: hidden;
+    transition:
+      max-height var(--dur-slow) var(--ease-out),
+      padding-top var(--dur-slow) var(--ease-out);
+  }
+
+  .left.open .left-body {
+    max-height: 70vh;
+    padding-top: var(--sp-2);
+    overflow-y: auto;
   }
 }
 </style>

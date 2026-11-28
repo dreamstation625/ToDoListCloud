@@ -52,12 +52,19 @@ defineExpose({ startCreate })
 <template>
   <section class="tree">
     <header class="tree-head">
-      <span class="label">项目</span>
-      <button class="mini" type="button" title="新建根级项目" @click="startCreate(null)">＋</button>
+      <span class="eyebrow">项目</span>
+      <button class="add-root" type="button" title="新建根级项目" aria-label="新建项目" @click="startCreate(null)">
+        <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+          <path d="M7 2.8v8.4M2.8 7h8.4" />
+        </svg>
+      </button>
     </header>
 
     <button class="node all" type="button" :class="{ on: !wb.filter.projectId }" @click="select(null)">
-      全部任务
+      <svg class="glyph" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+        <path d="M2 4.2h10M2 7h10M2 9.8h6.4" />
+      </svg>
+      <span class="label">全部任务</span>
     </button>
 
     <ul class="list">
@@ -73,18 +80,21 @@ defineExpose({ startCreate })
       />
     </ul>
 
-    <form v-if="creating" class="create" @submit.prevent="submitCreate">
-      <input
-        v-model="newName"
-        class="input tiny"
-        type="text"
-        maxlength="100"
-        placeholder="项目名称，回车保存"
-        autofocus
-        @keydown.esc="creating = false"
-      />
-      <p v-if="err" class="err">{{ err }}</p>
-    </form>
+    <Transition name="expand">
+      <form v-if="creating" class="create" @submit.prevent="submitCreate">
+        <input
+          v-model="newName"
+          class="input tiny"
+          type="text"
+          maxlength="100"
+          placeholder="项目名称，回车保存"
+          aria-label="项目名称"
+          autofocus
+          @keydown.esc="creating = false"
+        />
+        <p v-if="err" class="err">{{ err }}</p>
+      </form>
+    </Transition>
   </section>
 </template>
 
@@ -92,7 +102,7 @@ defineExpose({ startCreate })
 .tree {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .tree-head {
@@ -100,49 +110,89 @@ defineExpose({ startCreate })
   align-items: center;
   justify-content: space-between;
   padding: 0 10px;
+  margin-bottom: var(--sp-2);
 }
 
-.label {
-  color: var(--text-faint);
-  font-size: 11.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.mini {
-  padding: 0 6px;
+.add-root {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
   background: transparent;
   border: none;
-  border-radius: 4px;
-  color: var(--text-faint);
-  font-size: 14px;
-  line-height: 20px;
+  border-radius: var(--radius-xs);
+  color: var(--text-ghost);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur) var(--ease-spring);
 }
 
-.mini:hover {
+.add-root svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+
+.add-root:hover {
   background: var(--bg-elevated);
-  color: var(--text);
+  color: var(--accent);
+  transform: rotate(90deg);
 }
 
-.all {
+.node {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
   padding: 7px 10px;
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   text-align: left;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
-.all:hover {
-  background: var(--bg-elevated);
+.node .glyph {
+  flex: 0 0 auto;
+  color: var(--text-ghost);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.4;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.node:hover {
+  background: hsl(220 14% 13% / 4%);
   color: var(--text);
 }
 
-.all.on {
-  background: var(--accent-soft);
+.node:hover .glyph {
+  color: var(--text-faint);
+}
+
+.node.on {
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
   color: var(--accent);
-  font-weight: 500;
+  font-weight: 550;
+}
+
+.node.on .glyph {
+  color: var(--accent);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .list {
@@ -155,17 +205,30 @@ defineExpose({ startCreate })
 }
 
 .create {
-  padding: 4px 10px;
+  padding: var(--sp-1) 10px 0;
 }
 
 .tiny {
-  padding: 5px 8px;
-  font-size: 12.5px;
+  padding: 6px 9px;
+  font-size: var(--fs-sm);
 }
 
 .err {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--fs-xs);
+}
+
+.expand-enter-active,
+.expand-leave-active {
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.expand-enter-from,
+.expand-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 </style>

@@ -25,14 +25,19 @@ export function formatInstant(iso: string, timeZone: string): string {
   const t = new Date(iso)
   if (Number.isNaN(t.getTime())) return iso
   try {
-    return new Intl.DateTimeFormat('zh-CN', {
+    // zh-CN 默认会渲染成「11/28 15:00」这种斜杠格式，和项目里其他日期
+    // （「11 月 24 日」）撞在一起就很乱。formatToParts 手工拼，
+    // 保证全站日期长得一样。
+    const parts = new Intl.DateTimeFormat('zh-CN', {
       timeZone,
       month: 'numeric',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
-    }).format(t)
+    }).formatToParts(t)
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
+    return `${get('month')} 月 ${get('day')} 日 ${get('hour')}:${get('minute')}`
   } catch {
     // 时区名无效时退回浏览器本地时区，总比显示原始 ISO 好。
     return t.toLocaleString('zh-CN', { hour12: false })
@@ -97,4 +102,33 @@ function dayNumber(date: string): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
   if (!m) return NaN
   return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000
+}
+
+/**
+ * 相对今天的描述，用于「日期型」计划（kind=date）。
+ *
+ * 与 relativeDays 的区别：这里接受的是纯日历日字符串，全程按日历日算，
+ * 不经过 Date 的时区换算。date 型计划本来就没有时刻语义，
+ * 一旦把它当绝对时刻处理，UTC 以西的用户会看到整体偏移一天。
+ */
+export function relativeDate(date: string, timeZone: string): string {
+  const today = todayIn(timeZone)
+  const diff = dayNumber(date) - dayNumber(today)
+  if (Number.isNaN(diff)) return ''
+  if (diff === 0) return '今天'
+  if (diff === 1) return '明天'
+  if (diff === 2) return '后天'
+  if (diff === -1) return '昨天'
+  return diff > 0 ? `${diff} 天后` : `逾期 ${-diff} 天`
+}
+
+/** 计划时间 + 相对说明的组合文本，例如「11 月 24 日 · 逾期 4 天」。 */
+export function formatPlanWithHint(v: PlanValue | null, timeZone: string): string {
+  const base = formatPlan(v, timeZone)
+  if (!v || !base) return ''
+  const rel =
+    v.kind === 'date'
+      ? relativeDate(v.date ?? '', timeZone)
+      : relativeDays(v.at ?? '', v.timeZone || timeZone)
+  return rel ? `${base} · ${rel}` : base
 }

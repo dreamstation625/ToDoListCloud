@@ -18,6 +18,7 @@ node_modules/
 
 # Local runtime data
 /data/
+/.devdata/
 /backups/
 /tmp/
 /*.sqlite

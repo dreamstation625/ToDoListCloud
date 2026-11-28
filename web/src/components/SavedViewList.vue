@@ -88,7 +88,7 @@ async function move(v: SavedView, delta: -1 | 1) {
 <template>
   <section ref="root" class="views">
     <header class="views-head">
-      <span class="label">保存的视图</span>
+      <span class="eyebrow">保存的视图</span>
     </header>
 
     <p v-if="err" class="err">{{ err }}</p>
@@ -97,7 +97,7 @@ async function move(v: SavedView, delta: -1 | 1) {
       没有任何视图时不能整块藏起来：那样用户永远不知道有这个功能，
       也就不会去点「存为视图」。这里给一句说明替代。
     -->
-    <p v-if="!views.items.length" class="empty">还没有视图。筛好条件后点「存为视图」。</p>
+    <p v-if="!views.items.length" class="empty">筛好条件后点「存为视图」，下次一键还原。</p>
 
     <ul class="list">
       <li v-for="(v, i) in views.items" :key="v.id" class="item">
@@ -119,24 +119,28 @@ async function move(v: SavedView, delta: -1 | 1) {
         </form>
 
         <button v-else class="name" type="button" :title="v.name" @click="emit('apply', v.filter, v.id)">
-          {{ v.name }}
+          <svg class="glyph" viewBox="0 0 13 13" width="12" height="12" aria-hidden="true">
+            <path d="M2 3.4h9M2 6.5h9M2 9.6h5.4" />
+          </svg>
+          <span class="name-text">{{ v.name }}</span>
         </button>
 
         <span class="tools">
-          <button class="mini" type="button" title="上移" :disabled="i === 0" @click="move(v, -1)">
+          <button class="mini" type="button" title="上移" aria-label="上移" :disabled="i === 0" @click="move(v, -1)">
             ↑
           </button>
           <button
             class="mini"
             type="button"
             title="下移"
+            aria-label="下移"
             :disabled="i === views.items.length - 1"
             @click="move(v, 1)"
           >
             ↓
           </button>
-          <button class="mini" type="button" title="重命名" @click="startRename(v)">✎</button>
-          <button class="mini" type="button" title="删除视图" @click="remove(v)">✕</button>
+          <button class="mini" type="button" title="重命名" aria-label="重命名" @click="startRename(v)">✎</button>
+          <button class="mini" type="button" title="删除视图" aria-label="删除视图" @click="remove(v)">✕</button>
         </span>
       </li>
     </ul>
@@ -147,18 +151,12 @@ async function move(v: SavedView, delta: -1 | 1) {
 .views {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .views-head {
   padding: 0 10px;
-}
-
-.label {
-  color: var(--text-faint);
-  font-size: 11.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  margin-bottom: var(--sp-2);
 }
 
 .list {
@@ -176,21 +174,40 @@ async function move(v: SavedView, delta: -1 | 1) {
   gap: 2px;
   padding: 0 4px 0 10px;
   border-radius: var(--radius-sm);
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
 .item:hover {
-  background: var(--bg-elevated);
+  background: hsl(220 14% 13% / 4%);
 }
 
 .name {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: 7px;
   overflow: hidden;
-  padding: 7px 0;
+  padding: 6px 0;
   background: transparent;
   border: none;
   color: var(--text-muted);
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   text-align: left;
+}
+
+.glyph {
+  flex: 0 0 auto;
+  color: var(--text-ghost);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.name-text {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -199,13 +216,19 @@ async function move(v: SavedView, delta: -1 | 1) {
   color: var(--text);
 }
 
+.name:hover .glyph {
+  color: var(--text-faint);
+}
+
 .tools {
   display: flex;
   gap: 1px;
   opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
-.item:hover .tools {
+.item:hover .tools,
+.item:focus-within .tools {
   opacity: 1;
 }
 
@@ -213,19 +236,22 @@ async function move(v: SavedView, delta: -1 | 1) {
   padding: 0 4px;
   background: transparent;
   border: none;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 18px;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .mini:hover:not(:disabled) {
-  background: var(--bg);
+  background: var(--bg-elevated);
   color: var(--text);
 }
 
 .mini:disabled {
-  opacity: 0.3;
+  opacity: 0.28;
   cursor: default;
 }
 
@@ -243,21 +269,21 @@ async function move(v: SavedView, delta: -1 | 1) {
 }
 
 .tiny {
-  padding: 4px 6px;
-  font-size: 12.5px;
+  padding: 5px 7px;
+  font-size: var(--fs-sm);
 }
 
 .err {
-  margin: 0 10px;
+  margin: 0 10px var(--sp-1);
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 .empty {
   margin: 0;
   padding: 0 10px;
-  color: var(--text-faint);
-  font-size: 12px;
-  line-height: 1.5;
+  color: var(--text-ghost);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
 }
 </style>
