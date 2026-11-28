@@ -269,19 +269,25 @@ jobs:
         run: |
           repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
 
-          # 先把标签状态整理好，再跑清理。两步分开写、各自捕获输出，
-          # 不要用 exec > >(tee) 那种进程替换：它在有些 runner 上会让
-          # 后续 heredoc 与 set -e 的交互出问题（实测 exit 拿不到参数）。
-          tags="$(scripts/docker-hub-prune.sh list-tags "$repo" 2>&1)" || tags_code=$?
+          # 凭据可用性先做一次显式判定，并把结论写进 summary。
+          # 这两步都不知道「令牌有没有 delete 权限」，只有真正发 DELETE 才看得出来，
+          # 所以先在日志里把「用户名是否为空 / 令牌长度」记下来，
+          # 避免失败时只剩一句「exit code 2」无从下手。
           {
             echo "## 清理悬空镜像"
             echo
-            echo "仓库：\`${repo}\`"
+            echo "- 仓库：\`${repo}\`"
+            echo "- 用户名是否为空：$([[ -n "${DOCKERHUB_USERNAME}" ]] && echo 否 || echo 是)"
+            echo "- 令牌长度：${#DOCKERHUB_TOKEN}"
             echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          tags="$(scripts/docker-hub-prune.sh list-tags "$repo" 2>&1)" || tags_code=$?
+          {
             echo "**当前标签与 digest**"
             echo
             echo '```'
-            echo "${tags:-（读不到标签）}"
+            echo "${tags:-（读不到标签，退出码 ${tags_code:-0}）}"
             echo '```'
             echo
             echo "**候选**：\`${DIGESTS}\`"
