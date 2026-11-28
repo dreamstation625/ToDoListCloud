@@ -17,18 +17,61 @@ import (
 
 // Service 提供登录、会话校验与 CSRF 保护。
 type Service struct {
-	pools        *db.Pools
-	secureCookie bool
+	pools *db.Pools
+	// cookieSecure 是 Cookie 的 Secure 策略。注意它不再是一个
+	// 「全局开/关」，而是一个策略：auto 时要看每个请求的协议。
+	cookieSecure CookieSecureMode
+	// fallbackScheme 是请求本身无法判断协议时的兜底。
+	// 来自 TODOLIST_PUBLIC_URL，通常是 "http" 或 "https"。
+	fallbackScheme string
+	// trustProxy 决定要不要采信 X-Forwarded-Proto。
+	// 与 ClientIP 用的是同一个开关，语义一致：只在上游可信时才读转发头。
+	trustProxy bool
 	// 登录失败限流：按用户名 + 来源 IP 计数。
 	limiter *attemptLimiter
 }
 
+// CookieSecureMode 与 config 里的同名类型一一对应。
+//
+// 在 auth 包内重新声明一份而不是直接引用 config：认证包不该依赖
+// 整个配置包（配置包还会拉着 path/filepath、tzdata 之类的东西进
+// 依赖图），两边都保持对「三档策略」这一个概念的独立表达即可。
+type CookieSecureMode int
+
+const (
+	// SecureAuto 按每个请求的实际协议决定。默认。
+	SecureAuto CookieSecureMode = iota
+	// SecureAlways 一律带 Secure。
+	SecureAlways
+	// SecureNever 一律不带 Secure。
+	SecureNever
+)
+
+// Options 是构造认证服务的可选参数。
+//
+// 用结构体而不是继续加位置参数：后面再加「Cookie 前缀可配」
+// 之类的选项时，调用方不必跟着改签名。
+type Options struct {
+	// CookieSecure 是 Cookie 的 Secure 策略，零值即 SecureAuto。
+	CookieSecure CookieSecureMode
+	// TrustProxy 为真时才采信 X-Forwarded-Proto。
+	TrustProxy bool
+	// FallbackScheme 在请求既无 TLS 也无转发头时兜底，默认 "http"。
+	FallbackScheme string
+}
+
 // NewService 构造认证服务。
-func NewService(pools *db.Pools, secureCookie bool) *Service {
+func NewService(pools *db.Pools, opts Options) *Service {
+	scheme := opts.FallbackScheme
+	if scheme == "" {
+		scheme = "http"
+	}
 	return &Service{
-		pools:        pools,
-		secureCookie: secureCookie,
-		limiter:      newAttemptLimiter(5, 15*time.Minute),
+		pools:          pools,
+		cookieSecure:   opts.CookieSecure,
+		fallbackScheme: strings.ToLower(scheme),
+		trustProxy:     opts.TrustProxy,
+		limiter:        newAttemptLimiter(5, 15*time.Minute),
 	}
 }
 
@@ -144,61 +187,92 @@ func (s *Service) Resolve(ctx context.Context, rawToken string) (*Session, error
 //
 // SameSite=Lax 而非 Strict：从邮件或聊天里的链接进入时仍能带上会话，
 // 不会出现「已登录却要求重新登录」。跨站写请求由双提交令牌拦截。
-func (s *Service) SetCookies(w http.ResponseWriter, r *LoginResult) {
+//
+// 需要 r 是因为 Secure 现在是按请求判定的：同一个实例可能同时被
+// https:// 和 http:// 访问（内网直连 + 外网反代），Secure 只能跟着
+// 本次连接走。写死 true 会让 HTTP 那边登录不上，写死 false 又会让
+// HTTPS 那边丢掉这层保护。
+func (s *Service) SetCookies(w http.ResponseWriter, r *http.Request, res *LoginResult) {
+	secure := s.secureFor(r)
+	name := cookieName(secure)
 	http.SetCookie(w, &http.Cookie{
-		Name:     s.cookieName(),
-		Value:    r.Token,
+		Name:     name,
+		Value:    res.Token,
 		Path:     "/",
-		Expires:  r.ExpiresAt,
+		Expires:  res.ExpiresAt,
 		HttpOnly: true,
-		Secure:   s.secureCookie,
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
 	// CSRF 令牌需要被前端 JavaScript 读取后放进请求头，
 	// 因此不能设 HttpOnly；它的价值在于攻击者读不到（同源策略）。
 	http.SetCookie(w, &http.Cookie{
 		Name:     CSRFCookieName,
-		Value:    r.CSRFToken,
+		Value:    res.CSRFToken,
 		Path:     "/",
-		Expires:  r.ExpiresAt,
+		Expires:  res.ExpiresAt,
 		HttpOnly: false,
-		Secure:   s.secureCookie,
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
 }
 
 // ClearCookies 清除会话 Cookie。
-func (s *Service) ClearCookies(w http.ResponseWriter) {
-	for _, name := range []string{s.cookieName(), CookieName, DevCookieName, CSRFCookieName} {
+//
+// 两种名字都要清：浏览器不区分 Secure 与否，只要名字对就会覆盖。
+// 只清当前策略那一个的话，用户在 HTTP/HTTPS 之间切换过一次之后
+// 会两个残留 Cookie 同时存在，TokenFromRequest 可能读到旧的那个。
+func (s *Service) ClearCookies(w http.ResponseWriter, r *http.Request) {
+	secure := s.secureFor(r)
+	for _, name := range []string{CookieName, PlainCookieName, CSRFCookieName} {
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,
 			Value:    "",
 			Path:     "/",
 			MaxAge:   -1,
 			HttpOnly: true,
-			Secure:   s.secureCookie,
+			// 清理时 Secure 跟着本次请求走：HTTP 响应里带 Secure 的
+			// 清除指令，浏览器同样会拒绝执行，Cookie 就清不掉了。
+			Secure:   secure,
 			SameSite: http.SameSiteLaxMode,
 		})
 	}
 }
 
-func (s *Service) cookieName() string {
-	if s.secureCookie {
+// cookieName 按是否需要 Secure 选择 Cookie 名。
+//
+// __Host- 前缀是浏览器强制的：必须 Secure + Path=/ + 无 Domain。
+// 在 HTTP 下用这个名字浏览器直接丢弃，所以两种场景必须用两个名字。
+func cookieName(secure bool) string {
+	if secure {
 		return CookieName
 	}
-	return DevCookieName
+	return PlainCookieName
+}
+
+// secureFor 判断本次请求该不该给 Cookie 加 Secure。
+func (s *Service) secureFor(r *http.Request) bool {
+	switch s.cookieSecure {
+	case SecureAlways:
+		return true
+	case SecureNever:
+		return false
+	}
+	return IsSecureRequest(r, s.trustProxy, s.fallbackScheme)
 }
 
 // TokenFromRequest 从 Cookie 读取会话令牌。
 func (s *Service) TokenFromRequest(r *http.Request) string {
-	if c, err := r.Cookie(s.cookieName()); err == nil && c.Value != "" {
+	// 先读当前策略对应的那一个，再兜底读另一个：
+	// 用户在 HTTP 与 HTTPS 之间切换（比如先内网直连、后走反代）时，
+	// 两边留下的 Cookie 名不同，只认一个会出现「明明有会话却要求登录」。
+	primary := cookieName(s.secureFor(r))
+	if c, err := r.Cookie(primary); err == nil && c.Value != "" {
 		return c.Value
 	}
-	// 兼容两种名字，便于在 HTTP 与 HTTPS 之间切换调试。
-	for _, name := range []string{CookieName, DevCookieName} {
-		if c, err := r.Cookie(name); err == nil && c.Value != "" {
-			return c.Value
-		}
+	other := cookieName(!s.secureFor(r))
+	if c, err := r.Cookie(other); err == nil && c.Value != "" {
+		return c.Value
 	}
 	return ""
 }
@@ -245,6 +319,43 @@ func subtleCompare(a, b string) int {
 		return 1
 	}
 	return 0
+}
+
+// IsSecureRequest 判断这次请求是否经由安全传输到达。
+//
+// 三条线索，按可靠性排序：
+//
+//  1. r.TLS != nil —— 进程自己终止了 TLS。最可靠，无条件下结论。
+//  2. X-Forwarded-Proto: https —— 反代终止 TLS 后转发明文。只有当
+//     上游确实是自己人时才可信，所以同样受 trustProxy 约束。
+//  3. 都没有 —— 按 fallbackScheme 兜底（来自 TODOLIST_PUBLIC_URL）。
+//
+// 这里刻意不「一律当 HTTPS」也不「一律当 HTTP」：前者会让纯 HTTP
+// 部署无法登录，后者会让 HTTPS 部署少一层 Cookie 保护。判断错了
+// 用户看到的是「登录成功但立刻掉回登录页」，极难自查，所以按请求判。
+//
+// 注意 X-Forwarded-Proto 是可被客户端伪造的头，只在 trustProxy 为真
+// 时采信。伪造它的后果是让服务端给 Cookie 加 Secure —— 攻击者只能
+// 把自己的 Cookie 弄丢，没有可利用的方向。
+func IsSecureRequest(r *http.Request, trustProxy bool, fallbackScheme string) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if trustProxy {
+		if p := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); p != "" {
+			// 反代链路上可能写成 "https,http" 这样的多段值，取第一段。
+			if i := strings.IndexByte(p, ','); i > 0 {
+				p = strings.TrimSpace(p[:i])
+			}
+			if p == "https" || p == "wss" {
+				return true
+			}
+			if p == "http" || p == "ws" {
+				return false
+			}
+		}
+	}
+	return strings.EqualFold(fallbackScheme, "https")
 }
 
 // ClientIP 解析来源地址。仅在明确信任代理时读取转发头。

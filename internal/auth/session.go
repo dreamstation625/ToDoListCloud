@@ -16,12 +16,16 @@ type Session struct {
 	CSRFToken string
 }
 
-// CookieName 是会话 Cookie 名。
+// CookieName 是会话 Cookie 名，用于安全传输（HTTPS）。
 const CookieName = "__Host-tdc_session"
 
-// DevCookieName 在未启用安全传输时使用。
-// __Host- 前缀要求 Secure，HTTP 环境下浏览器会拒绝写入，因此分两个名字。
-const DevCookieName = "tdc_session"
+// PlainCookieName 用于非安全传输（明文 HTTP）。
+//
+// __Host- 前缀是浏览器强制的：必须同时满足 Secure + Path=/ + 无 Domain，
+// 缺任一条浏览器会静默丢弃整个 Cookie。所以在 HTTP 下只能用不带前缀的名字。
+// 这不是「调试专用」——纯 HTTP 部署（内网直连、没上证书的小规模自建）走的就是
+// 这个名字，功能与前者完全一致，只是少了 Secure 这一层传输保护。
+const PlainCookieName = "tdc_session"
 
 // CSRFCookieName 保存双提交令牌的 Cookie 副本。
 const CSRFCookieName = "tdc_csrf"

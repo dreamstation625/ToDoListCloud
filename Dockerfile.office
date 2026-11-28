@@ -37,9 +37,9 @@ VOLUME ["/data"]
 # TODOLIST_LIBREOFFICE 显式指到 Alpine 的路径。
 # 不指也能被 findBinary 的 LookPath 找到，但写死能避免 PATH 被裁剪时的
 # 静默降级——那种失败只表现为"Office 突然不支持预览了"，很难查。
+# 不设 TODOLIST_SECURE_COOKIE：默认 auto 按请求协议自适应，见 Dockerfile 的说明。
 ENV TODOLIST_DATA_DIR=/data \
     TODOLIST_LISTEN=0.0.0.0:8080 \
-    TODOLIST_SECURE_COOKIE=true \
     TODOLIST_TRUST_PROXY=false \
     TODOLIST_TIMEZONE=Asia/Shanghai \
     TODOLIST_LIBREOFFICE=/usr/bin/soffice

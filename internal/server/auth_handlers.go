@@ -67,7 +67,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.auth.SetCookies(w, res)
+	s.auth.SetCookies(w, r, res)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"username":  res.Username,
 		"expiresAt": res.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
@@ -80,7 +80,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	token := s.auth.TokenFromRequest(r)
 	if sess, err := s.auth.Resolve(r.Context(), token); err != nil || sess == nil {
 		// 已经失效的会话直接清 Cookie 即可，不必报错。
-		s.auth.ClearCookies(w)
+		s.auth.ClearCookies(w, r)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -93,7 +93,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.Wrap(apierr.InternalUnexpected, "退出失败", err))
 		return
 	}
-	s.auth.ClearCookies(w)
+	s.auth.ClearCookies(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 

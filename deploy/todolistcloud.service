@@ -28,10 +28,12 @@ Environment=TODOLIST_DATA_DIR=/var/lib/todolistcloud
 # 只监听本机：公网入口交给反向代理，避免明文端口被直连绕过 HTTPS。
 Environment=TODOLIST_LISTEN=127.0.0.1:8080
 Environment=TODOLIST_PUBLIC_URL=https://todo.example.com
-# 反代会透传 X-Forwarded-For，开启后登录失败限流才能按真实来源 IP 计数。
+# 反代会透传 X-Forwarded-For 与 X-Forwarded-Proto，开启后登录失败限流才能
+# 按真实来源 IP 计数，Cookie 的 Secure 也才能按反代声明的协议判定。
 Environment=TODOLIST_TRUST_PROXY=true
-# HTTPS 部署必须为 true，会话 Cookie 才会带 Secure。
-Environment=TODOLIST_SECURE_COOKIE=true
+# 会话 Cookie 的 Secure 策略。默认 auto 已按请求协议自动判断，无需设置；
+# 仅当反代终止 TLS 却不转发 X-Forwarded-Proto 时，才取消下面这行注释。
+# Environment=TODOLIST_SECURE_COOKIE=always
 Environment=TODOLIST_TIMEZONE=Asia/Shanghai
 Environment=TODOLIST_LOG_MAX_MB=20
 Environment=TODOLIST_LOG_BACKUPS=5

@@ -8,8 +8,10 @@
 #   docker run -d --name todo \
 #     -p 8080:8080 \
 #     -v /srv/todolist/data:/data \
-#     -e TODOLIST_SECURE_COOKIE=true \
 #     todolistcloud:local
+#
+# 反代终止 TLS 时补上 -e TODOLIST_TRUST_PROXY=true，让限流按真实来源 IP
+# 计数、Cookie 的 Secure 按反代声明的协议判定。
 #
 # 首次启动前需要初始化账号（在容器内执行）：
 #   docker exec -it todo ./todolistcloud init-user -username owner
@@ -38,15 +40,15 @@ VOLUME ["/data"]
 
 ENV TODOLIST_DATA_DIR=/data \
     TODOLIST_LISTEN=0.0.0.0:8080 \
-    TODOLIST_SECURE_COOKIE=true \
     TODOLIST_TRUST_PROXY=false \
     TODOLIST_TIMEZONE=Asia/Shanghai
 
-# 默认值面向「反代终止 HTTPS」这一正式部署形态，Secure Cookie 与会话 Cookie 名
-# 都按 HTTPS 走。直接用 http:// 访问容器时必须覆盖 TODOLIST_SECURE_COOKIE=false，
-# 否则浏览器会丢弃带 Secure 的 Cookie，表现为「登录返回成功但立刻掉回登录页」。
-# 实测：Secure 打开时会话 Cookie 名为 __Host-tdc_session（浏览器强制要求
-# Secure + Path=/ + 无 Domain），关闭时退化为 tdc_session。
+# 刻意不设 TODOLIST_SECURE_COOKIE：默认的 auto 按每次请求的实际协议判断
+# Cookie 要不要带 Secure，所以容器既能挂在反代后面走 HTTPS，也能直接用
+# http://host:8080 访问，两种方式都能登录。
+# 实测：HTTPS 下会话 Cookie 名为 __Host-tdc_session（浏览器强制要求
+# Secure + Path=/ + 无 Domain），HTTP 下退化为 tdc_session。
+# 只有当反代终止 TLS 却不转发 X-Forwarded-Proto 时，才需要显式设成 always。
 
 USER app
 EXPOSE 8080

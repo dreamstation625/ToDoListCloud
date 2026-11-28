@@ -11,6 +11,38 @@ import (
 	"time"
 )
 
+// CookieSecureMode 决定会话 Cookie 的 Secure 标记怎么给。
+//
+// 之所以不是个 bool：布尔只能表达「强制带」和「强制不带」两种，
+// 而真实部署里最需要的第三种是「看这次请求走的是什么协议」。
+// 用 bool 表示它，就只能让部署者替每个请求猜，猜错的表现是
+// 「登录返回 201 但立刻掉回登录页」——很难从现象反推到配置。
+type CookieSecureMode int
+
+const (
+	// CookieSecureAuto 按每个请求的实际协议决定。默认值。
+	// HTTPS（含反代声明的 X-Forwarded-Proto: https）带 Secure，
+	// 纯 HTTP 不带。同一实例可以同时被两种方式访问。
+	CookieSecureAuto CookieSecureMode = iota
+	// CookieSecureAlways 一律带 Secure。仅当反代终止 TLS 却不转发
+	// X-Forwarded-Proto 时才需要手动指定；此时 HTTP 访问必然无法登录。
+	CookieSecureAlways
+	// CookieSecureNever 一律不带 Secure。仅用于确定不会走 HTTPS 的场景。
+	CookieSecureNever
+)
+
+// String 让配置值能被日志和错误信息原样打印。
+func (m CookieSecureMode) String() string {
+	switch m {
+	case CookieSecureAlways:
+		return "always"
+	case CookieSecureNever:
+		return "never"
+	default:
+		return "auto"
+	}
+}
+
 // Config 是实例运行所需的全部配置。
 // 只从环境变量和命令行读取，不引入配置文件格式，减少升级时的兼容负担。
 type Config struct {
@@ -22,8 +54,9 @@ type Config struct {
 	PublicURL string
 	// 是否信任反向代理转发的头。
 	TrustProxy bool
-	// 会话 Cookie 是否带 Secure。生产必须为 true。
-	SecureCookie bool
+	// 会话 Cookie 的 Secure 策略。默认 auto，见 CookieSecureMode
+	// 的注释：不强制 HTTPS，按请求的实际协议决定。
+	CookieSecure CookieSecureMode
 	// 时区，作为新记录的默认值。
 	TimeZone string
 	// 附件单文件上限。
@@ -50,7 +83,7 @@ func Load() (Config, error) {
 		Listen:             env("TODOLIST_LISTEN", "127.0.0.1:8080"),
 		PublicURL:          strings.TrimRight(env("TODOLIST_PUBLIC_URL", ""), "/"),
 		TrustProxy:         envBool("TODOLIST_TRUST_PROXY", false),
-		SecureCookie:       envBool("TODOLIST_SECURE_COOKIE", false),
+		CookieSecure:       envCookieSecure("TODOLIST_SECURE_COOKIE"),
 		TimeZone:           env("TODOLIST_TIMEZONE", "Asia/Shanghai"),
 		MaxUploadBytes:     envInt64("TODOLIST_MAX_UPLOAD_MB", 100) * 1024 * 1024,
 		TrashRetentionDays: int(envInt64("TODOLIST_TRASH_DAYS", 30)),
@@ -114,10 +147,39 @@ func (c Config) validate() error {
 	if c.SnapshotKeep > 50 {
 		return errors.New("迁移快照保留份数不应超过 50，单份快照就是一份全库副本")
 	}
-	if c.PublicURL != "" && !strings.HasPrefix(c.PublicURL, "http") {
-		return fmt.Errorf("外部地址 %q 必须以 http 或 https 开头", c.PublicURL)
+	// 只放行 http:// 与 https://，并且不强制 https：
+	// 纯 HTTP 部署是受支持的形态，不是「临时调试」。
+	// 这里不能只判 HasPrefix("http")，那样 "httpx://" 也会通过，
+	// 而 Scheme() 随后会把它当成 http，链路里多出一个说不清的隐含状态。
+	// 大小写不敏感：URL scheme 本身就不区分大小写，写成 HTTPS:// 不该
+	// 让 Cookie 白少一层 Secure。
+	if c.PublicURL != "" && !hasHTTPScheme(c.PublicURL) {
+		return fmt.Errorf("外部地址 %q 必须以 http:// 或 https:// 开头", c.PublicURL)
 	}
 	return nil
+}
+
+// hasHTTPScheme 判断外部地址是否以 http:// 或 https:// 开头（大小写不敏感）。
+func hasHTTPScheme(u string) bool {
+	l := strings.ToLower(u)
+	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
+}
+
+// Scheme 返回外部访问的协议，用于在请求缺少任何协议线索时兜底。
+//
+// 只认 TODOLIST_PUBLIC_URL：配置了 https:// 就返回 https，否则 http。
+// 不考虑监听地址，因为应用本身不终止 TLS（cmd 里只有 ListenAndServe），
+// 端口号写 8443 也不代表真的加密，拿它推断协议只会误导。
+//
+// 默认 http 是有意偏向可用性的：猜成 https 会让纯 HTTP 部署的 Cookie
+// 带上 Secure 而被浏览器丢弃，表现成「登录返回 201 却立刻掉回登录页」；
+// 猜成 http 最多只是少一层 Cookie 保护，登录照常。
+// 这个方法只作兜底，正常情况下每个请求自己就能说明协议。
+func (c Config) Scheme() string {
+	if strings.HasPrefix(strings.ToLower(c.PublicURL), "https://") {
+		return "https"
+	}
+	return "http"
 }
 
 // AttachmentsDir 返回原始附件目录。
@@ -155,6 +217,41 @@ func envBool(key string, def bool) bool {
 		return def
 	}
 	return b
+}
+
+// envCookieSecure 解析 TODOLIST_SECURE_COOKIE。
+//
+// 三种写法都接受，因为这个名字在旧部署脚本里已经写成了布尔：
+//
+//	未设置 / auto / ""        → auto（默认，按请求协议判断）
+//	true / 1 / yes / on       → always（保留旧语义：强制带 Secure）
+//	false / 0 / no / off      → never（保留旧语义：强制不带）
+//
+// 显式写 true 的旧部署保持原行为不动，这样升级不会突然改变
+// 线上实例的安全姿态；新的 auto 策略只在新装或显式配置时生效。
+func envCookieSecure(key string) CookieSecureMode {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "":
+		return CookieSecureAuto
+	case "auto":
+		return CookieSecureAuto
+	case "always", "force", "required", "on", "yes":
+		return CookieSecureAlways
+	case "never", "off", "disabled", "no":
+		return CookieSecureNever
+	}
+	// 余下的 t/T/True/f/F/False 各种大小写变体交给 ParseBool。
+	// 注意 ParseBool 不认 yes/on，所以上面必须先显式列出来，
+	// 否则 "on" 会漏到下面的 auto 分支，与文档写的语义不符。
+	if b, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(key))); err == nil {
+		if b {
+			return CookieSecureAlways
+		}
+		return CookieSecureNever
+	}
+	// 认不出来的值按最安全但又不破坏可用性的方式处理：
+	// 回到 auto，而不是当作 true——打错一个单词不该让 HTTP 站直接登不上。
+	return CookieSecureAuto
 }
 
 func envInt64(key string, def int64) int64 {

@@ -24,9 +24,12 @@ Caddy 的最大优势是自动申请并续期证书，不需要手工处理 cert
 TODOLIST_LISTEN=127.0.0.1:8080
 TODOLIST_PUBLIC_URL=https://todo.example.com
 TODOLIST_TRUST_PROXY=true
-TODOLIST_SECURE_COOKIE=true
 TODOLIST_SNAPSHOT_KEEP=5
 ```
+
+上面没有 `TODOLIST_SECURE_COOKIE`，这是有意的：默认值就是 `auto`，
+它按每一次请求的实际协议决定 Cookie 要不要带 `Secure`。
+下面的「协议自适应」一节解释为什么可以不管它。
 
 要点：
 
@@ -40,12 +43,64 @@ TODOLIST_SNAPSHOT_KEEP=5
   登录失败计数按来源 IP 做窗口限制，不开这个开关所有请求都会算成同一个 IP
   （反代的地址），一个人被锁会把所有人一起锁住。
   **只在应用确实只被可信反代访问时才打开**，否则客户端可伪造来源 IP。
-- `TODOLIST_SECURE_COOKIE=true` 让会话 Cookie 带上 `Secure`，
-  名字随之变为 `__Host-tdc_session`（浏览器强制要求 Secure + `Path=/` + 无 `Domain`）。
-  设成 `false` 会退化为 `tdc_session` 且不带 Secure，**仅用于纯 HTTP 的临时调试**。
-  在 HTTPS 部署下写成 false 只是少了这层保护，不至于无法登录；
-  反过来在 HTTP 部署下写成 true，浏览器会直接丢弃 Cookie，
-  表现为「登录返回 201 但紧接着就掉回登录页」。
+- `TODOLIST_SECURE_COOKIE` 控制会话 Cookie 的 `Secure` 标记，三档取值：
+
+  | 值 | 行为 | 什么时候用 |
+  | --- | --- | --- |
+  | `auto`（默认） | 按每次请求的实际协议决定 | 绝大多数情况，包括用不用 HTTPS 都行 |
+  | `always` / `true` / `1` | 一律带 `Secure` | 反代终止 TLS 却不转发 `X-Forwarded-Proto` |
+  | `never` / `false` / `0` | 一律不带 | 确定永远不会走 HTTPS |
+
+  旧的布尔写法继续有效：`true` 等价于 `always`，`false` 等价于 `never`，
+  所以升级不会改变已有实例的安全姿态。写错一个单词会回落到 `auto`，
+  而不是当成 `true` —— 打错字不该让 HTTP 站点直接登不上。
+
+## 二之一、协议自适应：不强制 HTTPS
+
+应用不要求外部一定用 HTTPS。同一份二进制、同一个进程，
+内网直连 `http://192.168.1.10:8080` 和公网反代 `https://todo.example.com`
+可以同时正常工作，两边的 Cookie 各自正确。
+
+判断依据按可靠性排序：
+
+1. 进程自己终止 TLS（监听侧的 `tls` 配置）→ 一定是 HTTPS。
+2. 反代转发 `X-Forwarded-Proto`，且 `TODOLIST_TRUST_PROXY=true` → 采信该头，
+   多段值（`https, http`）取第一段。
+3. 两者都没有 → 按 `TODOLIST_PUBLIC_URL` 的协议兜底，未配置则当作 HTTP。
+
+于是 Cookie 名和 `Secure` 会随请求变化：
+
+| 本次请求协议 | 会话 Cookie 名 | `Secure` |
+| --- | --- | --- |
+| HTTPS | `__Host-tdc_session` | 有 |
+| HTTP | `tdc_session` | 无 |
+
+为什么要换名字而不是只把 `Secure` 去掉：`__Host-` 前缀是浏览器强制的，
+必须同时满足 `Secure` + `Path=/` + 无 `Domain`，缺一个浏览器就**静默丢弃**
+整个 Cookie。所以 HTTP 下只能用不带前缀的名字。
+
+两种名字都会被服务端读取和清除，因此在 HTTP 与 HTTPS 之间来回切换
+（先内网直连、再走反代）不会出现「明明有会话却要求登录」。
+
+**HSTS 也是按请求发的**：只有本次请求确实走 HTTPS 才返回
+`Strict-Transport-Security`。纯 HTTP 部署不需要设置任何东西，
+也不会被埋下隐患 —— 这个头一旦发出去，浏览器会在 `max-age`
+内把这个域名的所有 HTTP 请求改写成 HTTPS，用户无法在界面撤销。
+
+纯 HTTP 部署的最小配置就这一行：
+
+```bash
+TODOLIST_LISTEN=0.0.0.0:8080
+```
+
+此时不要设 `TODOLIST_TRUST_PROXY`（没有反代可信任），
+也不要设 `TODOLIST_PUBLIC_URL` 为 `https://`。登录、Cookie、
+CSRF 全部正常，只是没有传输加密这一层。
+
+反过来，HTTPS 部署建议**别设** `TODOLIST_SECURE_COOKIE` ——
+默认的 `auto` 已经能判断对。如果反代终止 TLS 却没转发
+`X-Forwarded-Proto`，`auto` 会误判成 HTTP（Cookie 少一层保护但登录正常），
+这时才需要显式写 `TODOLIST_SECURE_COOKIE=always`。
 
 ## 三、Caddy 配置
 
@@ -127,8 +182,17 @@ curl -s -D - -o /dev/null -H 'Content-Type: application/json' \
   -d '{"username":"owner","password":"..."}' \
   https://todo.example.com/api/v1/sessions | grep -i set-cookie
 
+# 4b. 同一个实例用 HTTP 访问时，Cookie 名应换成不带前缀的 tdc_session 且无 Secure。
+curl -s -D - -o /dev/null -H 'Content-Type: application/json' \
+  -d '{"username":"owner","password":"..."}' \
+  http://127.0.0.1:8080/api/v1/sessions | grep -i set-cookie
+
 # 5. 静态资源与 API 走同一来源，前端不应出现跨域请求。
 curl -sI https://todo.example.com/ | grep -i content-type   # text/html
+
+# 6. HSTS 只在 HTTPS 下出现，HTTP 响应里不该有这个头。
+curl -sI http://127.0.0.1:8080/ | grep -ci strict-transport-security   # 期望 0
+curl -sI https://todo.example.com/ | grep -i strict-transport-security  # 期望有一行
 ```
 
 ## 五、nginx 对应片段
@@ -183,7 +247,7 @@ sudo systemctl status certbot.timer     # 确认续期定时任务已启用
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 登录返回 201，随即掉回登录页 | 用 HTTP 访问但应用开着 `SECURE_COOKIE`，浏览器丢弃 Cookie | 部署 HTTPS，或临时设 `TODOLIST_SECURE_COOKIE=false` |
+| 登录返回 201，随即掉回登录页 | `TODOLIST_SECURE_COOKIE=always` 但实际用 HTTP 访问，浏览器丢弃 Secure Cookie | 改回 `auto`（或删掉这个变量），或改用 HTTPS 访问 |
 | 登录成功但所有请求都 401 | 反代未透传 Cookie 头 | 检查反代的 `proxy_set_header Cookie` 是否被误清空 |
 | 一个人登录失败，所有人都被锁 | `TRUST_PROXY=false`，所有请求共用一个来源 IP | 设为 true，并确认应用端口只对本机开放 |
 | 上传大文件报 413 | 反代请求体上限小于应用上限 | 两边上限设成同一个值 |

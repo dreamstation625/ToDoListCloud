@@ -78,7 +78,11 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		cfg:         cfg,
 		pools:       pools,
 		log:         log,
-		auth:        auth.NewService(pools, cfg.SecureCookie),
+		auth: auth.NewService(pools, auth.Options{
+			CookieSecure:   auth.CookieSecureMode(cfg.CookieSecure),
+			TrustProxy:     cfg.TrustProxy,
+			FallbackScheme: cfg.Scheme(),
+		}),
 		projects:    project.NewStore(pools),
 		tasks:       tasks,
 		views:       view.NewStore(pools),
@@ -204,12 +208,27 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("X-Frame-Options", "DENY")
-		if s.cfg.SecureCookie {
+		// HSTS 只在本次请求确实走 HTTPS 时才发。
+		//
+		// 这是个不能错的头：浏览器收到之后会把这个域名的所有 HTTP
+		// 请求永久改写成 HTTPS（在 max-age 之内），而且用户无法在
+		// 界面上撤销。如果纯 HTTP 部署也发它，等于给站点埋了一颗
+		// 定时炸弹 —— 一年之内连「临时用 HTTP 访问一下」都做不到。
+		if s.isSecure(r) {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 
 		next.ServeHTTP(rec, r)
 	})
+}
+
+// isSecure 判断本次请求是否经由安全传输到达。
+//
+// 认证包已经有一份同样的判断（Cookie 要用），这里复用它而不是
+// 再写一遍：两处逻辑一旦漂移，会出现「Cookie 带了 Secure 但没发
+// HSTS」这种半吊子状态，排查起来比两边都错还麻烦。
+func (s *Server) isSecure(r *http.Request) bool {
+	return auth.IsSecureRequest(r, s.cfg.TrustProxy, s.cfg.Scheme())
 }
 
 // handleHealth 返回进程与数据库的可用状态，供部署探针使用。

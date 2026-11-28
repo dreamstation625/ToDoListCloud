@@ -47,8 +47,9 @@ echo "== 启动容器 =="
 docker rm -f "$CONTAINER" >/dev/null 2>&1
 docker run -d --name "$CONTAINER" \
   -p "127.0.0.1:$PORT:8080" \
-  -e TODOLIST_SECURE_COOKIE=false \
   "$IMAGE" >/dev/null || fail "容器启动失败"
+# 不再传 TODOLIST_SECURE_COOKIE=false：默认的 auto 策略会按请求协议
+# 自行判断，纯 HTTP 下本来就写非 Secure 的 Cookie。
 
 # 等健康检查。容器里首次启动要初始化数据库，给足时间。
 for _ in $(seq 1 90); do

@@ -29,8 +29,9 @@ echo "== 初始化实例 =="
 TODOLIST_DATA_DIR="$DATA" "$BIN" init-user -username owner -password 'TestPassw0rd!' || exit 1
 
 echo "== 启动服务（:$PORT）=="
+# 不设 TODOLIST_SECURE_COOKIE：验证默认的 auto 策略在纯 HTTP 下
+# 也能让浏览器/curl 正常保留会话 Cookie，无需额外配置。
 TODOLIST_DATA_DIR="$DATA" TODOLIST_LISTEN="127.0.0.1:$PORT" \
-  TODOLIST_SECURE_COOKIE=false \
   "$BIN" serve > "$DATA/serve.log" 2>&1 &
 SERVE_PID=$!
 
