@@ -37,6 +37,16 @@ export const router = createRouter({
       component: () => import('@/views/CalendarView.vue'),
     },
     {
+      path: '/stats',
+      name: 'stats',
+      component: () => import('@/views/StatsView.vue'),
+    },
+    {
+      path: '/backups',
+      name: 'backups',
+      component: () => import('@/views/BackupsView.vue'),
+    },
+    {
       path: '/trash',
       name: 'trash',
       component: () => import('@/views/TrashView.vue'),

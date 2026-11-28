@@ -37,19 +37,33 @@ type Options struct {
 
 // Open 创建读写连接池并验证关键 pragma 已生效。
 func Open(opts Options) (*Pools, error) {
-	if opts.ReadConns < 1 {
-		opts.ReadConns = 4
-	}
-	if opts.BusyTimeoutMS <= 0 {
-		opts.BusyTimeoutMS = 5000
-	}
-
+	opts = opts.withDefaults()
 	p := &Pools{dbPath: opts.Path}
 
 	if err := p.openLocked(opts); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+// withDefaults 补齐零值参数。
+//
+// 单独抽出来是因为 Open 与 Reopen 都必须走它。曾经只有 Open 做了
+// 这一步，Reopen 直接把调用方给的结构体透传下去：调用方只填了
+// Path 和 ReadConns 时 BusyTimeoutMS 是 0，DSN 里就成了
+// busy_timeout(0)，随后「校验 busy_timeout」必然失败。
+//
+// 这个 bug 的形态很难查：错误是「busy_timeout 未生效，实际为 0」，
+// 看起来像 pragma 没被驱动接受，而真正的原因在一个不相干的字段上。
+// 只有恢复流程真正跑起来才会撞到——静态检查与单元测试都覆盖不到。
+func (o Options) withDefaults() Options {
+	if o.ReadConns < 1 {
+		o.ReadConns = 4
+	}
+	if o.BusyTimeoutMS <= 0 {
+		o.BusyTimeoutMS = 5000
+	}
+	return o
 }
 
 func (p *Pools) openLocked(opts Options) error {
@@ -164,11 +178,19 @@ func (p *Pools) Close() error {
 }
 
 // Reopen 关闭现有连接并按新路径重开。恢复备份切换数据根时使用。
+//
+// 两步都可能失败，且失败后的状态必须可用：
+//   - 关闭失败：句柄已部分关闭，调用方应视作「不可用」。
+//   - 打开失败：此时池里没有任何句柄，返回错误让调用方决定
+//     （恢复流程会据此回滚并重新打开旧路径）。
+//
+// 注意打开失败后 p.write/p.read 仍为 nil，再调一次 Reopen 是安全的：
+// Close 对 nil 是空操作。
 func (p *Pools) Reopen(opts Options) error {
 	if err := p.Close(); err != nil {
 		return err
 	}
-	if err := p.openLocked(opts); err != nil {
+	if err := p.openLocked(opts.withDefaults()); err != nil {
 		return err
 	}
 	return nil

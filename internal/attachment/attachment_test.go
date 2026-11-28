@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
 	"github.com/dreamstation625/ToDoListCloud/internal/attachment"
@@ -486,5 +488,81 @@ func TestGetMissing(t *testing.T) {
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		t.Fatal("不应把业务错误混成文件系统错误")
+	}
+}
+
+// fakePauser 模拟备份门控：blocked 为真时 Allow 会一直等。
+type fakePauser struct {
+	mu       sync.Mutex
+	blocked  bool
+	released chan struct{}
+	entered  chan struct{}
+}
+
+func (p *fakePauser) Allow() func() {
+	p.mu.Lock()
+	blocked := p.blocked
+	if !blocked {
+		p.mu.Unlock()
+		return func() {}
+	}
+	p.mu.Unlock()
+
+	select {
+	case p.entered <- struct{}{}:
+	default:
+	}
+	<-p.released
+	return func() {}
+}
+
+// TestReclaimWaitsForBackup 验证备份期间物理删除被挡住。
+//
+// 这条不能只看「Reclaim 返回了 removed=0」：那也可能是文件本来就不存在。
+// 必须确认它**确实卡住了**，并且在放行之后真的删掉了文件。
+func TestReclaimWaitsForBackup(t *testing.T) {
+	e := newEnv(t)
+	s := e.store
+
+	// 造一条没有记录引用的孤儿文件。
+	key := "ab/orphan.txt"
+	full := s.RelPath(key)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &fakePauser{blocked: true, released: make(chan struct{}), entered: make(chan struct{}, 1)}
+	s.SetPauser(p)
+
+	done := make(chan struct{})
+	go func() {
+		s.Reclaim([]string{key})
+		close(done)
+	}()
+
+	// 期望：卡在「等备份结束」这一步。
+	select {
+	case <-p.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reclaim 没有走到门控，可能绕过了暂停逻辑")
+	}
+	select {
+	case <-done:
+		t.Fatal("备份期间竟然删掉了文件")
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	close(p.released)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("放行后仍未完成清理")
+	}
+
+	if _, err := os.Stat(full); !os.IsNotExist(err) {
+		t.Fatal("放行后文件没有被删掉")
 	}
 }

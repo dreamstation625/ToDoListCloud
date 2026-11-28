@@ -388,7 +388,18 @@ func localDateIn(now time.Time, tz string) string {
 // 顺序有意为之：先物化重复实例（新任务要先存在），再投递提醒。
 // 反过来会有一分钟窗口，期间「刚物化出来的任务」的提醒还没作业。
 func (s *Server) StartBackgroundLoops(ctx context.Context) {
+	// 清理上次进程被杀时留下的恢复隔离目录。必须在这里、循环启动之前
+	// 做：正在进行的恢复也有同名前缀的目录，而此刻还没有任何恢复在跑。
+	s.cleanupStaleRestoreDirs()
+
 	s.StartRecurrenceLoop(ctx)
+
+	// 定时备份循环不受通知渠道影响，所以放在 notify 判空之前——
+	// 上一版把它漏在更外面，压根没有调用点，于是「定时备份」这个功能
+	// 在界面上能配置、在数据库里有记录格式，但永远不会自己跑一次。
+	// 这类「配了没生效」的缺陷不会有任何报错，只能靠验收里真的等出
+	// 一份定时包来发现。
+	s.StartBackupLoop(ctx)
 
 	if s.notify == nil {
 		s.log.Warn("通知渠道未初始化，提醒与催办不启动")

@@ -4,14 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
 	"github.com/dreamstation625/ToDoListCloud/internal/attachment"
 	"github.com/dreamstation625/ToDoListCloud/internal/auth"
+	"github.com/dreamstation625/ToDoListCloud/internal/backup"
 	"github.com/dreamstation625/ToDoListCloud/internal/config"
 	"github.com/dreamstation625/ToDoListCloud/internal/convert"
 	"github.com/dreamstation625/ToDoListCloud/internal/db"
@@ -32,7 +35,18 @@ type Server struct {
 	cfg         config.Config
 	pools       *db.Pools
 	log         *slog.Logger
-	auth        *auth.Service
+	// logCloser 是日志文件的句柄（轮转写入器）。
+	//
+	// 必须持有它：恢复时的数据根切换要靠两次目录 rename 完成，而
+	// Windows 上只要目录里还有任何一个打开的文件，整目录 rename 就会
+	// Access is denied。日志默认落在 <dataRoot>/logs/app.log，恢复流程
+	// 本身也在写日志，句柄必然开着——不关就 100% 切换失败。
+	//
+	// 关闭后由 reinitComponents 按新数据根重新打开。
+	logCloser io.Closer
+	// logOpener 按新数据根重建 logger；由 cmd 注入，见 SetLogCloser。
+	logOpener func(dataDir string) (*slog.Logger, io.Closer, error)
+	auth      *auth.Service
 	projects    *project.Store
 	tasks       *task.Store
 	views       *view.Store
@@ -46,6 +60,15 @@ type Server struct {
 	converter   convert.Converter
 	start       time.Time
 	build       BuildInfo
+
+	// 备份与恢复。backups 负责包的生成/校验/保留，
+	// backupState 负责「恢复中」这类跨请求的进程内状态。
+	backups      *backup.Manager
+	backupStore  *backup.Store
+	backupGate   *backup.Gate
+	restoreState *restoreState
+	// restores 记录已上传并预检通过的包，等待用户确认。
+	restores *restoreQueue
 }
 
 // BuildInfo 是编译期注入的版本信息。
@@ -124,6 +147,11 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 			"error", notif.VAPIDErr)
 	}
 
+	// 备份门控要在附件存储之后、备份管理器之前建好：
+	// 附件的物理删除持有它的读锁，备份打包持有写锁。
+	backupGate := backup.NewGate()
+	attachments.SetPauser(backupGate)
+
 	s := &Server{
 		cfg:   cfg,
 		pools: pools,
@@ -146,6 +174,20 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		converter:   newConverter(cfg, log),
 		start:       time.Now(),
 		build:       build,
+
+		backupGate:  backupGate,
+		backupStore: backup.NewStore(pools, cfg.BackupDir()),
+		backups: backup.NewManager(backup.Options{
+			Pools:          pools,
+			DataDir:        cfg.DataDir,
+			AttachmentsDir: cfg.AttachmentsDir(),
+			TempDir:        cfg.TempDir(),
+			BackupDir:      cfg.BackupDir(),
+			AppVersion:     build.Version,
+			Gate:           backupGate,
+		}),
+		restoreState: &restoreState{},
+		restores:     newRestoreQueue(),
 	}
 	s.attachReminderHook()
 	return s
@@ -159,6 +201,51 @@ func (s *Server) attachReminderHook() {
 	s.tasks.SetReminderHook(func(tx *sql.Tx, t task.Task, closed bool) (int, error) {
 		return s.reminders.ResyncInTx(tx, resourceOfTask(t), closed)
 	})
+}
+
+// SetLogCloser 登记日志文件句柄，供恢复时的数据根切换关闭，
+// 并同时登记一个「按新数据根重开」的工厂。
+//
+// 由 cmd 在装配阶段注入（它拿得到 NewLogger 返回的 closer）。
+// 不注入时恢复仍能工作，但 Windows 上会在第一次 rename 失败——
+// 所以这是一条必须接上的线，而不是可选优化。
+//
+// opener 收到的参数是新的数据根；它要返回新的 logger 与新的 closer，
+// server 会把它们换上，并负责在下次切换时关掉新的 closer。
+func (s *Server) SetLogCloser(c io.Closer, opener func(dataDir string) (*slog.Logger, io.Closer, error)) {
+	s.logCloser = c
+	s.logOpener = opener
+}
+
+// reopenLog 在数据根换好之后，把日志文件按新路径重新打开。
+func (s *Server) reopenLog(cfg config.Config) error {
+	if s.logOpener == nil {
+		return nil
+	}
+	lg, closer, err := s.logOpener(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	s.log = lg
+	s.logCloser = closer
+	return nil
+}
+
+// logWithFallback 在日志句柄已关闭的情况下也要能说一句话。
+//
+// 恢复流程中途会关闭日志文件（Windows 上不关就无法 rename 目录），
+// 这段窗口里的错误只能走控制台。slog 的 handler 持有的是已经 Close
+// 的 writer，继续写会拿到 "file already closed"，所以先换一个只写
+// 控制台的临时 logger，而不是硬着头皮往旧 handler 里写。
+func (s *Server) logWithFallback(level, msg string, err error) {
+	h := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})
+	tmp := slog.New(h)
+	switch level {
+	case "Error":
+		tmp.Error(msg, "error", err)
+	default:
+		tmp.Warn(msg, "error", err)
+	}
 }
 
 // vapidSubject 生成 VAPID 的联系地址。
@@ -319,6 +406,36 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/tasks/{id}/nudge", s.requireAuth(s.handlePatchTaskNudge))
 	mux.HandleFunc("PATCH /api/v1/projects/{id}/nudge", s.requireAuth(s.handlePatchProjectNudge))
 
+	// 工时。按任务挂在子路径下：工时的所有者是任务，
+	// 单独一条 /work-logs/{id} 只在改和删时用到。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/work-logs", s.requireAuth(s.handleListWorkLogs))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/work-logs", s.requireAuth(s.handleCreateWorkLog))
+	mux.HandleFunc("PATCH /api/v1/work-logs/{id}", s.requireAuth(s.handlePatchWorkLog))
+	mux.HandleFunc("DELETE /api/v1/work-logs/{id}", s.requireAuth(s.handleDeleteWorkLog))
+
+	// 统计。四条分开，各自带 from/to 窗口。
+	mux.HandleFunc("GET /api/v1/stats/summary", s.requireAuth(s.handleStatsSummary))
+	mux.HandleFunc("GET /api/v1/stats/trend", s.requireAuth(s.handleStatsTrend))
+	mux.HandleFunc("GET /api/v1/stats/completion", s.requireAuth(s.handleStatsCompletion))
+	mux.HandleFunc("GET /api/v1/stats/workload", s.requireAuth(s.handleStatsWorkload))
+
+	// 导出。一次性下载，不提供订阅地址。
+	mux.HandleFunc("GET /api/v1/exports/tasks.csv", s.requireAuth(s.handleExportTasks))
+	mux.HandleFunc("GET /api/v1/exports/data.json", s.requireAuth(s.handleExportData))
+	mux.HandleFunc("GET /api/v1/exports/calendar.ics", s.requireAuth(s.handleExportCalendar))
+
+	// 备份。生成同步执行，下载走 Content-Disposition。
+	mux.HandleFunc("GET /api/v1/backups", s.requireAuth(s.handleListBackups))
+	mux.HandleFunc("POST /api/v1/backups", s.requireAuth(s.handleCreateBackup))
+	mux.HandleFunc("GET /api/v1/backups/{id}/download", s.requireAuth(s.handleDownloadBackup))
+	mux.HandleFunc("DELETE /api/v1/backups/{id}", s.requireAuth(s.handleDeleteBackup))
+	mux.HandleFunc("PATCH /api/v1/backup-settings", s.requireAuth(s.handlePatchBackupSettings))
+
+	// 恢复。上传预检与确认执行严格分开：预检只读，确认才动数据。
+	mux.HandleFunc("GET /api/v1/backup-restores", s.requireAuth(s.handleListRestores))
+	mux.HandleFunc("POST /api/v1/backup-restores", s.requireAuth(s.handleUploadRestore))
+	mux.HandleFunc("POST /api/v1/backup-restores/{id}/confirm", s.requireAuth(s.handleConfirmRestore))
+
 	// 静态资源与单页应用回退。
 	mux.Handle("GET /", s.staticHandler())
 
@@ -360,8 +477,45 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 
+		// 恢复期间拒绝写入。
+		//
+		// 放在中间件而不是每个处理器里：漏掉一个处理器就是一个
+		// 「恢复窗口里写进旧库」的口子，而这类漏检很难靠代码审查
+		// 发现——新增端点的人不会想到还要加这一句。
+		//
+		// 放行的两类：
+		//   - GET/HEAD/OPTIONS：读请求照常，界面上至少还能看到旧数据；
+		//   - 恢复自身的确认端点：它必须能在闸门关着的时候进来，
+		//     否则恢复永远无法启动（自己把自己锁在外面）。
+		if s.restoreState.isBlocked() && isWriteMethod(r.Method) && !isRestoreEndpoint(r) {
+			apierr.Write(rec, apierr.New(apierr.RestoreInProgress, s.restoreState.message()))
+			return
+		}
+
 		next.ServeHTTP(rec, r)
 	})
+}
+
+// isWriteMethod 判断是否属于「会改数据」的方法。
+func isWriteMethod(m string) bool {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return true
+}
+
+// isRestoreEndpoint 判断是否是恢复流程自己的端点。
+//
+// 只放行确认这一个：上传（POST /backup-restores）在恢复期间没有意义，
+// 而确认必须放行，否则闸门会把执行恢复的那次请求本身拒掉。
+func isRestoreEndpoint(r *http.Request) bool {
+	p := r.URL.Path
+	return r.Method == http.MethodPost &&
+		len(p) > len("/api/v1/backup-restores/") &&
+		p[:len("/api/v1/backup-restores/")] == "/api/v1/backup-restores/" &&
+		len(p) > len("/confirm") &&
+		p[len(p)-len("/confirm"):] == "/confirm"
 }
 
 // isSecure 判断本次请求是否经由安全传输到达。

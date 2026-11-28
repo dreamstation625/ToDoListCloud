@@ -22,6 +22,9 @@ const nav = [
   { name: 'tasks', label: '全部任务', to: '/tasks', icon: 'list' },
   { name: 'gantt', label: '甘特图', to: '/gantt', icon: 'gantt' },
   { name: 'calendar', label: '日历', to: '/calendar', icon: 'calendar' },
+  /* 统计放在视图组里而不是底部工具区：它和甘特、日历是同一个性质的
+     ——都是「换个角度看同一批任务」，而不是设置类的东西。 */
+  { name: 'stats', label: '统计', to: '/stats', icon: 'stats' },
   { name: 'trash', label: '回收站', to: '/trash', icon: 'trash' },
 ] as const
 
@@ -92,6 +95,10 @@ async function signOut() {
               <path d="M2.4 6.6h11.2M5.6 2.2v2.4M10.4 2.2v2.4" />
               <path d="M5.4 9.2h.01M8 9.2h.01M10.6 9.2h.01M5.4 11.4h.01M8 11.4h.01" />
             </template>
+            <!-- 统计：三根高矮不一的柱，最直观的「数据」符号 -->
+            <template v-else-if="item.icon === 'stats'">
+              <path d="M2.8 12.6V9.2M6.2 12.6V5.4M9.6 12.6V7.4M13 12.6V3.4" />
+            </template>
             <!-- 回收站 -->
             <template v-else>
               <path d="M2.6 4.6h10.8" />
@@ -128,6 +135,21 @@ async function signOut() {
             <circle cx="5.4" cy="10.5" r="1.7" />
           </svg>
           <span class="nav-text">设置</span>
+        </RouterLink>
+
+        <!--
+          备份入口放在底部工具区而不是主导航：它是「需要时才去的地方」
+          （一年可能点三五次），放进视图组会让它每天出现在视线里，
+          而它和「今天要做什么」毫无关系。
+        -->
+        <RouterLink class="nav-item quiet" to="/backups" active-class="active">
+          <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <!-- 硬盘：一个带分隔线的圆角矩形 + 一个指示灯 -->
+            <rect x="2.2" y="3.4" width="11.6" height="9.2" rx="1.6" />
+            <path d="M2.2 9.4h11.6" />
+            <path d="M4.6 11.4h.01" />
+          </svg>
+          <span class="nav-text">备份</span>
         </RouterLink>
 
         <div class="account">

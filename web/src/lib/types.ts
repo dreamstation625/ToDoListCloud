@@ -728,3 +728,189 @@ export function formatBytes(n: number): string {
   if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
   return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
+/* ---------------------------------------------------------------------------
+   阶段 6：工时、统计、备份与恢复
+   --------------------------------------------------------------------------- */
+
+export interface WorkLog {
+  id: string
+  taskId: string
+  projectId: string
+  /**
+   * 本地日历日（YYYY-MM-DD）。
+   *
+   * 不是时间戳。存时间戳会让「23:00 加班」在东八区被算成前一天，
+   * 用户的日汇总就此错一天且没有任何报错。
+   */
+  logDate: string
+  minutes: number
+  note: string
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** 服务端实际采用的统计窗口。`to` 是**不含**的上界。 */
+export interface StatsRange {
+  from: string
+  to: string
+}
+
+export interface StatsSummary {
+  range: StatsRange
+  total: number
+  open: number
+  completed: number
+  canceled: number
+  overdue: number
+  /** 有截止时间的任务数，是 overdue 的分母。 */
+  withDue: number
+  onTime: number
+  late: number
+  workMinutes: number
+  estimateMinutes: number
+}
+
+export interface StatsBucket {
+  /** 桶的起始本地日期；按周聚合时是那周的周一。 */
+  date: string
+  created: number
+  completed: number
+  workMinutes: number
+}
+
+export interface StatsTrend {
+  range: StatsRange
+  unit: 'day' | 'week'
+  /** 铺满整个窗口，缺失的桶补 0 而不是省略。 */
+  buckets: StatsBucket[]
+}
+
+export interface StatsProjectBreakdown {
+  projectId: string
+  projectName: string
+  total: number
+  completed: number
+  canceled: number
+  /** 完成率（0~1），分母是 total - canceled。 */
+  rate: number
+}
+
+export interface StatsCompletion {
+  range: StatsRange
+  overall: number
+  onTimeRate: number
+  projects: StatsProjectBreakdown[]
+}
+
+export interface StatsWorkloadCell {
+  date: string
+  projectId: string
+  projectName: string
+  minutes: number
+}
+
+export interface StatsProjectWorkload {
+  projectId: string
+  projectName: string
+  minutes: number
+}
+
+export interface StatsWorkload {
+  range: StatsRange
+  total: number
+  byProject: StatsProjectWorkload[]
+  cells: StatsWorkloadCell[]
+}
+
+export type BackupKind = 'manual' | 'scheduled'
+
+/**
+ * 备份记录的状态。
+ *
+ * `pending` 同时表示「正在打包」与「打包途中进程被杀」——后者会一直
+ * 停在这里，正是用来回答「定时备份到底跑过没有」。
+ */
+export type BackupState = 'pending' | 'published' | 'failed'
+
+export interface BackupRun {
+  id: string
+  kind: BackupKind
+  state: BackupState
+  fileName?: string
+  sizeBytes: number
+  sha256?: string
+  appVersion?: string
+  formatVersion: number
+  attachmentCount: number
+  taskCount: number
+  /** state=failed 时的可读原因。 */
+  error?: string
+  createdAt: string
+  publishedAt?: string
+}
+
+export interface BackupSettings {
+  enabled: boolean
+  dailyAt: string
+  keep: number
+  updatedAt?: string
+}
+
+export interface RestoreSummary {
+  fileName: string
+  formatVersion: number
+  appVersion: string
+  createdAt: string
+  kind: BackupKind
+  packageBytes: number
+  counts: Record<string, number>
+  attachmentFiles: number
+  verifiedFiles: number
+  missingAttachments?: string[]
+  /** 能恢复但必须让用户知道的事项。不阻断，但要在确认页说出来。 */
+  warnings: string[]
+  expiresAt: string
+}
+
+export interface PendingRestore {
+  restoreId: string
+  summary: RestoreSummary
+  uploadedAt: string
+}
+
+/** 备份状态的中文说明。 */
+export const BACKUP_STATE_LABEL: Record<BackupState, string> = {
+  pending: '进行中',
+  published: '已就绪',
+  failed: '失败',
+}
+
+/** 备份触发方式的中文说明。 */
+export const BACKUP_KIND_LABEL: Record<BackupKind, string> = {
+  manual: '手动',
+  scheduled: '定时',
+}
+
+/**
+ * 把分钟数说成「2 小时 15 分」。
+ *
+ * 单独写一个而不是复用 offsetLabel：那个函数把整天折成「1 天」，
+ * 而工时统计里「1 天」是 1440 分钟、一眼看不出是多少小时，反而更绕。
+ */
+export function formatMinutes(minutes: number): string {
+  const n = Math.max(0, Math.round(minutes))
+  const h = Math.floor(n / 60)
+  const m = n % 60
+  if (h === 0) return `${m} 分钟`
+  if (m === 0) return `${h} 小时`
+  return `${h} 小时 ${m} 分`
+}
+
+/** 工时输入用的紧凑写法，例如 90 → "1.5h"。 */
+export function compactMinutes(minutes: number): string {
+  const n = Math.max(0, Math.round(minutes))
+  if (n < 60) return `${n}m`
+  const h = n / 60
+  return Number.isInteger(h) ? `${h}h` : `${h.toFixed(1)}h`
+}

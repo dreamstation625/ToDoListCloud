@@ -64,11 +64,29 @@ const (
 	ChannelTestFailed         Code = "channel.test_failed"
 	ChannelCredentialsMissing Code = "channel.credentials_missing"
 
+	// 工时
+	WorklogNotFound       Code = "worklog.not_found"
+	WorklogInvalidMinutes Code = "worklog.invalid_minutes"
+	WorklogInvalidDate    Code = "worklog.invalid_date"
+
 	// 备份与恢复
-	BackupVerifyFailed      Code = "backup.verify_failed"
+	BackupVerifyFailed Code = "backup.verify_failed"
+	// BackupNotAPackage 表示「选的文件根本不是备份包」。
+	//
+	// 与 verify_failed 分开的理由只在服务端可见：两者的用户动作一样
+	// （换一个文件重试），但排查方向完全不同——前者是「选错文件」，
+	// 后者是「包坏了或被改过」。合在一起的话，日志里永远看不出
+	// 用户到底是在传错文件还是备份真的损坏了。
+	// 两者对外都是 422，客户端可以当一个处理。
+	BackupNotAPackage       Code = "backup.not_a_package"
 	BackupFormatUnsupported Code = "backup.format_unsupported"
 	RestorePrecheckFailed   Code = "restore.precheck_failed"
 	RestoreHealthFailed     Code = "restore.health_check_failed"
+	// RestoreInProgress 用于「恢复期间拒绝写入」。
+	// 单独一个码而不是复用 RateLimited：429 会让客户端以为「等会儿
+	// 重试就好」，而恢复期间的重试注定失败，前端应该提示「正在恢复，
+	// 请勿操作」而不是自动重试。
+	RestoreInProgress Code = "restore.in_progress"
 
 	// 迁移
 	MigrationSnapshotFailed Code = "migration.snapshot_failed"
@@ -132,13 +150,16 @@ func statusFor(code Code) int {
 		// 渠道缺配置是「请求里要建的这条配置不完整」，属于请求问题。
 		// 落到 default 会返回 500，用户看到的是「服务端崩了」，
 		// 而实际只需把 host / from / to 填上。
-		ChannelCredentialsMissing:
+		ChannelCredentialsMissing,
+		// 工时填了 0 分钟、负数、超过一天，或日期是 2026-02-30
+		// 这种「格式对但不存在」的值——都是请求本身的问题。
+		WorklogInvalidMinutes, WorklogInvalidDate:
 		return http.StatusBadRequest
 	case Unauthorized:
 		return http.StatusUnauthorized
 	case Forbidden, CSRFFailed:
 		return http.StatusForbidden
-	case NotFound, ProjectNotFound, TaskNotFound, AttachmentNotFound:
+	case NotFound, ProjectNotFound, TaskNotFound, AttachmentNotFound, WorklogNotFound:
 		return http.StatusNotFound
 	case VersionConflict, ProjectCycle, ProjectNotEmpty, ProjectNameConflict,
 		TaskHasChildren, DependencyDuplicate, DependencyCycle,
@@ -148,6 +169,23 @@ func statusFor(code Code) int {
 		return http.StatusRequestEntityTooLarge
 	case UnsupportedMedia, AttachmentUnsupportedType:
 		return http.StatusUnsupportedMediaType
+	case BackupFormatUnsupported:
+		// 备份包格式版本不认识。这是「你给的东西我用不了」，
+		// 不是服务器故障——给 415 比 500 更准确。
+		return http.StatusUnsupportedMediaType
+	case BackupVerifyFailed, BackupNotAPackage, RestorePrecheckFailed:
+		// 包坏了 / 预检没过。属于客户端提交的内容有问题，用 422。
+		return http.StatusUnprocessableEntity
+	case RestoreHealthFailed:
+		// 恢复动作本身跑完了，但恢复后的实例健康检查失败并已回滚。
+		// 这是服务端没能完成承诺的状态，给 500 而不是 4xx：
+		// 调用方没有做错什么，重试需要运维介入。
+		return http.StatusInternalServerError
+	case RestoreInProgress:
+		// 503 而不是 409：这是「服务暂时不可写」，与请求内容无关，
+		// 也符合 503 的语义（临时性、可恢复）。带上 Retry-After 更准确，
+		// 但恢复耗时不可预知，不硬编一个数字骗客户端。
+		return http.StatusServiceUnavailable
 	case RateLimited:
 		return http.StatusTooManyRequests
 	case AttachmentPreviewPending:

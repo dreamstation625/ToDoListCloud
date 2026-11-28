@@ -64,6 +64,21 @@ type Store struct {
 	dir     string
 	tempDir string
 	maxSize int64
+	// pause 在物理删除文件前取得读锁。备份流程会拿写锁，
+	// 保证「取快照 + 打包附件」这段窗口里没有文件被删掉。
+	//
+	// 为 nil 时视为不暂停（测试里构造 Store 往往不关心这件事）。
+	pause Pauser
+}
+
+// Pauser 是与备份门控对接的最小接口。
+//
+// 只声明 Allow() 而不是直接依赖 backup.Gate，是为了让 attachment 包
+// 不认识 backup 包——两者互相 import 会成环（backup 要读附件目录索引，
+// attachment 要暂停删除）。用接口把方向定成单向。
+type Pauser interface {
+	// Allow 返回一个释放函数；在备份进行期间它会阻塞到备份结束。
+	Allow() func()
 }
 
 // Pools 是附件包对连接池的最小依赖。
@@ -77,6 +92,8 @@ type Options struct {
 	AttachmentsDir string
 	TempDir        string
 	MaxBytes       int64
+	// Pause 可选。给定后在删除物理文件前先等备份结束。
+	Pause Pauser
 }
 
 // NewStore 构造附件存储。
@@ -86,8 +103,13 @@ func NewStore(pools Pools, opt Options) *Store {
 		dir:     opt.AttachmentsDir,
 		tempDir: opt.TempDir,
 		maxSize: opt.MaxBytes,
+		pause:   opt.Pause,
 	}
 }
+
+// SetPauser 在 Store 构造后接上门控。
+// 构造顺序上 Server 要先有附件存储才能建备份管理器，所以只能用 setter。
+func (s *Store) SetPauser(p Pauser) { s.pause = p }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 

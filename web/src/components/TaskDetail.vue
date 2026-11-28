@@ -16,6 +16,7 @@ import { computed, ref, watch } from 'vue'
 import MarkdownEditor from '@/components/MarkdownEditor.vue'
 import AttachmentPanel from '@/components/AttachmentPanel.vue'
 import ReminderPanel from '@/components/ReminderPanel.vue'
+import WorkLogPanel from '@/components/WorkLogPanel.vue'
 import { api } from '@/lib/api'
 import { formatPlan } from '@/lib/datetime'
 import {
@@ -39,6 +40,8 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'updated', task: Task): void
   (e: 'deleted', id: string): void
+  /** 工时变动。父组件据此刷新统计页或列表里的工时列。 */
+  (e: 'worklog-changed'): void
 }>()
 
 const wb = useWorkbenchStore()
@@ -379,6 +382,16 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
       <!-- 提醒与催办放在属性区之外：它们不是「这条任务的坐标」，
            而是「它要怎么打扰你」，是两个不同的问题。 -->
       <div class="notify-block">
+        <!-- 工时排在提醒之前。理由：工时是「已经发生了什么」（事实），
+             提醒是「将来要发生什么」（约定）。在一份任务的记录里，
+             事实应该先于约定被看到。 -->
+        <WorkLogPanel
+          :task-id="props.task.id"
+          :closed="done"
+          :estimate-minutes="props.task.estimateMinutes"
+          @changed="emit('worklog-changed')"
+        />
+
         <ReminderPanel :task-id="props.task.id" :closed="done" />
 
         <div v-if="nudge" class="nudge">

@@ -143,6 +143,25 @@ function onDeleted(id: string) {
 }
 
 /**
+ * 工时变动后刷新统计。
+ *
+ * 只刷统计 store 的缓存标记，不在这里直接请求：工作台通常没打开
+ * 统计页，多打一次请求是白费；而统计页自己在 onMounted 时会拉最新。
+ * 真正需要这里做的是**让统计页知道数据脏了**，避免它用上一轮的
+ * 结果渲染。这条通路靠 stats store 已经在每次进入时无条件重新拉取
+ * 来保证，所以这里只需把选中任务上的本地状态对齐。
+ *
+ * 唯一必须立刻做的：任务本身的预计工时可能刚被改过，详情面板里
+ * 「实际 / 预计」的对照要跟着变——那个数字来自 props.task，
+ * 而 props.task 是列表里的那份副本。
+ */
+function onWorkLogChanged() {
+  if (!selected.value) return
+  const fresh = wb.tasks.find((t) => t.id === selected.value?.id)
+  if (fresh) selected.value = fresh
+}
+
+/**
  * 把当前筛选条件存成视图。
  *
  * 状态里存的是数组，深拷贝一份再提交：直接把响应式对象
@@ -336,6 +355,7 @@ const hasActiveFilter = computed(() => {
         @close="selected = null"
         @updated="onUpdated"
         @deleted="onDeleted"
+        @worklog-changed="onWorkLogChanged"
       />
     </div>
   </AppShell>

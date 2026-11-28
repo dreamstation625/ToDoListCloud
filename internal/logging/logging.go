@@ -23,6 +23,18 @@ type RotatingWriter struct {
 
 	file *os.File
 	size int64
+
+	// closed 一旦置位就再也不重新打开文件。
+	//
+	// 没有这个标志时 Close 是无效的：Write 里有 `if w.file == nil { 重新打开 }`，
+	// 于是「关闭 → 写下一行日志 → 文件又被打开」。恢复流程正好踩在这里
+	// ——它要关掉日志才能 rename 数据目录，而它自己正在写日志，
+	// 请求中间还夹着访问日志。结果就是关了个寂寞，rename 依旧
+	// Access is denied。
+	//
+	// 置位后 Write 变成丢弃（返回成功，不报错）：日志丢了总比
+	// 数据换不过去好，而且这段时间的日志已经由调用方改走控制台。
+	closed bool
 }
 
 // NewRotatingWriter 创建轮转写入器。maxBytes 为单文件上限，backups 为保留份数。
@@ -67,6 +79,12 @@ func (w *RotatingWriter) open() error {
 func (w *RotatingWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	// 已关闭就丢弃。不要重新打开，也不要报错：调用方可能正是在
+	// 切换数据根的路径上，一个错误会掩盖真正的原因。
+	if w.closed {
+		return len(p), nil
+	}
 
 	if w.file == nil {
 		if err := w.open(); err != nil {
@@ -118,9 +136,14 @@ func (w *RotatingWriter) rotate() error {
 }
 
 // Close 同步并关闭当前文件。
+//
+// 关闭之后 Write 变成丢弃，**不会**重新打开文件。这条语义是
+// 数据根切换的前提：Windows 上目录里有任何打开的文件就无法 rename，
+// 而「关闭后又被下一行日志打开」会让关闭完全失效。
 func (w *RotatingWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.closed = true
 	if w.file == nil {
 		return nil
 	}

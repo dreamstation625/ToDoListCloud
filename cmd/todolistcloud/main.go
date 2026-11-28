@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -173,6 +174,26 @@ func runServe(args []string) error {
 		Commit:     commit,
 		BuiltAt:    builtAt,
 		FrontendAt: frontendAt,
+	})
+
+	// 把日志句柄交给 server，让恢复流程在切换数据根之前能关掉它。
+	//
+	// 为什么必须接这根线：数据根切换靠的是两次目录 rename，而 Windows 上
+	// 只要目录里还有任何打开的文件，整目录 rename 就 Access is denied。
+	// 日志默认在 <dataRoot>/logs/app.log，恢复流程自己也在写日志，
+	// 句柄必然开着——不关就是 100% 切换失败，而用户看到的是
+	// 「恢复失败，原有数据已保留」，完全想不到问题出在日志文件上。
+	//
+	// opener 让 server 在换完数据根后按新路径重开日志。这里重新算一遍
+	// cfg.LogDir 而不是沿用旧的：新数据根在别的盘上时，旧路径已经不存在。
+	srv.SetLogCloser(closer, func(dataDir string) (*slog.Logger, io.Closer, error) {
+		// 必须走 WithDerivedPaths：LogDir 是由 DataDir 推导出来的，
+		// 只改 DataDir 的话日志还会写回旧目录——而那个目录已经被
+		// rename 成 .before-xxx 了，等于恢复后日志凭空断了。
+		next := cfg
+		next.DataDir = dataDir
+		next = next.WithDerivedPaths()
+		return logging.NewLogger(next.LogDir, "app", next.LogMaxBytes, next.LogBackups, slog.LevelInfo)
 	})
 
 	// 后台循环：重复物化、提醒投递、逾期催办。

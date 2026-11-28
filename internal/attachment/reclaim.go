@@ -35,7 +35,19 @@ func (s *Store) Reclaim(keys []string) (removed int, errs []error) {
 			continue // 记录还在，不能删
 		}
 
-		if err := os.Remove(s.RelPath(k)); err != nil && !os.IsNotExist(err) {
+		// 备份流程持写锁期间这里会阻塞。粒度是「删一个文件」而不是
+		// 整个循环：25 GB 附件的备份可能跑几分钟，把锁放大到整个批次
+		// 会让清理长时间拿不到锁；放到单个文件粒度上，备份只需要等
+		// 当前这一个文件删完，之后就能拿到写锁。
+		if s.pause != nil {
+			release := s.pause.Allow()
+			err := os.Remove(s.RelPath(k))
+			release()
+			if err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("删除文件 %s: %w", k, err))
+				continue
+			}
+		} else if err := os.Remove(s.RelPath(k)); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, fmt.Errorf("删除文件 %s: %w", k, err))
 			continue
 		}
