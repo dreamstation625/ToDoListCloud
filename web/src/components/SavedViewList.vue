@@ -96,8 +96,12 @@ async function move(v: SavedView, delta: -1 | 1) {
     <!--
       没有任何视图时不能整块藏起来：那样用户永远不知道有这个功能，
       也就不会去点「存为视图」。这里给一句说明替代。
+
+      文案要短。左栏只有 164~184px，减去内边距剩约 140px，
+      原来的「筛好条件后点「存为视图」，下次一键还原」在这里折成三行，
+      把项目树那一段撑得很高；改成两个短句后正好两行。
     -->
-    <p v-if="!views.items.length" class="empty">筛好条件后点「存为视图」，下次一键还原。</p>
+    <p v-if="!views.items.length" class="empty">筛好条件，存为视图，下次一键还原。</p>
 
     <ul class="list">
       <li v-for="(v, i) in views.items" :key="v.id" class="item">
