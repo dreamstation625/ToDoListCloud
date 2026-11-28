@@ -30,6 +30,17 @@
 
 Windows 版是 zip，Linux 版是 tar.gz。解压即用，不需要安装运行时。
 
+Linux 包里的 `todolistcloud` **已经带好执行位（0755）**，解压后可以直接
+`./todolistcloud serve`，不需要 `chmod +x`。这一条是从真实故障里补出来的：
+早期版本在 Windows 上打包时，归档里的模式位是 0644（NTFS 经 Git Bash
+不保存执行位，`chmod` 返回成功但 `stat` 仍报 0644），Linux 用户解压后
+得到 `Permission denied`。现在打包由 `scripts/make-dist-archive.py`
+显式写入模式位，与打包机的操作系统无关；`check-dist-package.py` 会在
+发布前核对这一点，缺执行位直接判失败。
+
+万一你拿到的是自己用系统 `tar` 重打的包（而不是官方发行包），仍然可能
+是 0644，那时需要手工 `chmod +x todolistcloud`。
+
 核对完整性（在放压缩包的那个目录里做，不是解压后）：
 
 ```bash
