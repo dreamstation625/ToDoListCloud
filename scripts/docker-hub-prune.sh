@@ -47,6 +47,9 @@
 #   scripts/docker-hub-prune.sh check-scope <repo>
 #       只读诊断：打印令牌对仓库实际获得的 actions，确认有没有 delete。
 #       不发起任何删除，用来排查「权限到底通没通」。
+#   scripts/docker-hub-prune.sh probe <repo> <仍被引用的 digest>
+#       无损探针：对仍被标签引用的 digest 发 DELETE，期望 403。
+#       403 = 权限生效且被引用保护，401 = 权限没通。删不掉任何东西。
 #
 # 环境变量：
 #   DOCKERHUB_USERNAME  Docker Hub 用户名（删除时需要）
@@ -277,6 +280,52 @@ PY
 )" "$repo"
 }
 
+# 只读探针：拿一个**仍被标签引用**的 digest 去发 DELETE，期望 403。
+#
+# 这是权限验证的唯一无风险铁证：
+#   - 401 -> 令牌压根没拿到 delete 权限（授权没生效）
+#   - 403 -> 有权限，但该 digest 还被标签引用，registry 拒绝删除
+#            （说明授权链路通了，且**什么都没删掉**）
+#   - 202 -> 理论上不该发生；若真删了说明该 digest 其实已悬空，
+#            那就当顺手清理，打警告提醒人工确认。
+#
+# 为什么不用「DELETE 一个不存在的 digest」来测：那种情况返回 404，
+# 而 404 既可能是「有权限但不存在」，也可能被中间层伪造成任何含义，
+# 无法区分权限问题，等于没测。
+cmd_probe() {
+  local repo="${1:-}" digest="${2:-}"
+  [[ -n "$repo" && -n "$digest" ]] || die "用法: $0 probe <repo> <仍被引用的 digest>"
+  require_credentials
+
+  local token
+  token="$(registry_token "$repo")"
+  [[ -n "$token" ]] || die "registry token 为空"
+
+  local code
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+    -H "Authorization: Bearer ${token}" \
+    "${REGISTRY}/v2/${repo}/manifests/${digest}")" || code="000"
+
+  case "$code" in
+    403)
+      echo "探针通过：DELETE 返回 403，说明 delete 权限已生效且该 digest 仍被引用（未删除任何内容）"
+      return 0
+      ;;
+    401)
+      printf '探针失败：DELETE 返回 401，令牌仍未获得 delete 权限。\n' >&2
+      return 2
+      ;;
+    202)
+      printf '注意：DELETE 返回 202，该 digest 其实已悬空并被删除。请人工确认标签是否完整。\n' >&2
+      return 0
+      ;;
+    *)
+      printf '探针异常：DELETE 返回 HTTP %s，无法判定权限状态。\n' "$code" >&2
+      return 2
+      ;;
+  esac
+}
+
 # 删除一批 digest。返回 0 表示没有真实失败（跳过也算成功）。
 delete_digests() {
   local repo="$1"
@@ -418,6 +467,10 @@ main() {
     check-scope)
       [[ $# -eq 1 ]] || die "用法: $0 check-scope <repo>"
       cmd_check_scope "$@"
+      ;;
+    probe)
+      [[ $# -eq 2 ]] || die "用法: $0 probe <repo> <仍被引用的 digest>"
+      cmd_probe "$@"
       ;;
     *)
       die "未知子命令: $cmd"

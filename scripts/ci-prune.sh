@@ -123,6 +123,30 @@ printf '%s\n' "$out"
   echo
 } >> "$summary"
 
+# 候选全部「已不存在」时（通常是拿假 digest 验权限），顺手做一次无损探针：
+# 对某个仍被标签引用的 digest 发 DELETE，期望 403。
+# 这样「权限是否真的在 registry 侧生效」有了确定性答案，
+# 而不仅仅依赖 JWT 里的声明。被引用的 manifest 删不掉，零风险。
+if [[ "$code" -eq 0 ]] && printf '%s\n' "$out" | grep -q '已不存在'; then
+  protected_digest="$(printf '%s\n' "$tags" | head -n1 | cut -f2)"
+  if [[ -n "$protected_digest" ]]; then
+    probe_out="$(bash "$prune" probe "$repo" "$protected_digest" 2>&1)"
+    probe_code=$?
+    printf '%s\n' "$probe_out"
+    {
+      echo "**权限探针**（对仍被引用的 \`${protected_digest:0:19}…\` 发 DELETE，期望 403）"
+      echo
+      echo '```'
+      printf '%s\n' "$probe_out"
+      echo '```'
+      echo
+    } >> "$summary"
+    if [[ "$probe_code" -ne 0 ]]; then
+      echo "::error::权限探针未通过：$(printf '%s\n' "$probe_out" | tail -n1)"
+    fi
+  fi
+fi
+
 if [[ "$code" -ne 0 ]]; then
   first_line="$(printf '%s\n' "$out" | grep -m1 -E '错误|失败' || printf '%s\n' "$out" | head -n1)"
   echo "::error::清理失败(退出码 ${code})：${first_line}"
