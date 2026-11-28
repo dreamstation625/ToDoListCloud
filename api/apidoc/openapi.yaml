@@ -146,6 +146,9 @@ paths:
               properties:
                 username: {type: string}
                 password: {type: string, format: password}
+            example:
+              username: owner
+              password: correct-horse-battery
       responses:
         '201':
           description: 登录成功
@@ -214,6 +217,12 @@ paths:
                 ganttWarn: {type: boolean}
                 overdueLimit: {type: integer, minimum: 0, maximum: 200}
                 version: {type: integer}
+            example:
+              timeZone: Asia/Shanghai
+              theme: dark
+              ganttWarn: true
+              overdueLimit: 20
+              version: 3
       responses:
         '200':
           description: 修改后的偏好
@@ -265,6 +274,8 @@ paths:
               properties:
                 name: {type: string, maxLength: 100}
                 parentId: {type: [string, 'null']}
+            example:
+              name: 产品发布
       responses:
         '201':
           description: 已创建
@@ -310,6 +321,10 @@ paths:
                 parentId: {type: [string, 'null']}
                 moveToRoot: {type: boolean, default: false}
                 version: {type: integer}
+            example:
+              name: 产品发布（改名）
+              moveToRoot: false
+              version: 2
       responses:
         '200':
           description: 修改后的项目
@@ -511,6 +526,15 @@ paths:
                   type: array
                   items: {type: string}
                 version: {type: integer}
+            example:
+              title: 整理发布说明
+              priority: 1
+              plannedStart:
+                kind: date
+                date: '2026-11-28'
+                timeZone: Asia/Shanghai
+              estimateMinutes: 120
+              version: 4
       responses:
         '200':
           description: 修改后的任务
@@ -922,6 +946,13 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/EventInput'}
+            example:
+              title: 项目周会（改到周四）
+              allDay: false
+              startAt: '2026-11-26T08:00:00Z'
+              endAt: '2026-11-26T09:00:00Z'
+              timeZone: Asia/Shanghai
+              version: 2
       responses:
         '200':
           description: 修改后的日程
@@ -974,17 +1005,27 @@ paths:
       tags: [recurrence]
       summary: 建立重复系列
       description: |
-        为一条任务或日程挂上重复规则。规则字符串的语法见开发文档 3.2：
+        为一条任务或日程挂上重复规则。`rule` 是一个 JSON **对象**；为兼容
+        早期写法，也接受「该对象的 JSON 字符串」这种双重编码形式。
 
-        - `daily(interval=3)`
-        - `weekly(byDay=MO,WE,FR)`
-        - `monthly(byMonthDay=-1)`
-        - `monthly(byWeekday=MO, index=-1)` —— 每月最后一个周一
-        - `last_business_day()`
-        - `after_completion(days=3)`
+        响应里的 `rule` 一律是对象，**对象可以直接回传给这里**——请求与
+        响应同形，读出来改一个字段再写回去不用额外转换。
 
-        带 `byDay` 的周规则必须给出星期：`weekly()` 无法推出「一周里的
-        哪几天」，因此被拒绝而不是猜一个缺省值。
+        `kind` 取 `daily` / `weekly` / `monthly` / `yearly` /
+        `monthly_last_weekday` / `after_completion`，其余字段按 kind 取用：
+
+        - `daily`：`interval`（每 n 天，省略为 1）
+        - `weekly`：`weekdays`（ISO 1=周一 … 7=周日），不能为空
+        - `monthly`：`dayOfMonth`（1–31，不支持负数）
+        - `yearly`：`month`（1–12）与 `dayOfMonth`（1–31）
+        - `monthly_last_weekday`：每月最后一个工作日（周一至周五），无附加字段
+        - `after_completion`：`interval` 与 `unit`（`day` / `hour`）
+
+        可选 `until`（本地日期，含当天）与 `count`（总次数）限制范围，
+        两者同时存在时先到先止。未知字段会被拒绝。
+
+        `weekly` 必须给出 `weekdays`：`{"kind":"weekly"}` 无法推出
+        「一周里的哪几天」，因此被拒绝而不是猜一个缺省值。
 
         `allDay` 显式声明精度。它必须能被单独指定：光看规则推不出实例
         该用「周三一整天」还是「周三 09:00」，而精度决定了生成的计划值
@@ -1008,7 +1049,27 @@ paths:
                   default: task
                 resourceId: {type: string, description: 模板任务或日程}
                 projectId: {type: string, description: 实例落在哪个项目}
-                rule: {type: string, example: 'weekly(byDay=MO,WE,FR)'}
+                rule:
+                  type: object
+                  description: 重复规则对象，字段按 `kind` 取用，见本操作说明
+                  required: [kind]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [daily, weekly, monthly, yearly, monthly_last_weekday, after_completion]
+                    interval: {type: integer, minimum: 1}
+                    weekdays:
+                      type: array
+                      items: {type: integer, minimum: 1, maximum: 7}
+                    dayOfMonth: {type: integer, minimum: 1, maximum: 31}
+                    month: {type: integer, minimum: 1, maximum: 12}
+                    unit: {type: string, enum: [day, hour]}
+                    until: {type: string, format: date}
+                    count: {type: integer, minimum: 1}
+                  example:
+                    kind: weekly
+                    interval: 1
+                    weekdays: [1, 3, 5]
                 timeZone: {type: string, default: Asia/Shanghai}
                 anchorAt:
                   type: string
@@ -1017,6 +1078,17 @@ paths:
                 allDay:
                   type: boolean
                   description: 省略时按 anchorAt 的格式推断
+            example:
+              resourceType: task
+              resourceId: 8pXk2mQ0rT
+              projectId: 3nQ7vL1aZx
+              rule:
+                kind: weekly
+                interval: 1
+                weekdays: [1, 3, 5]
+              timeZone: Asia/Shanghai
+              anchorAt: '2026-11-30'
+              allDay: true
       responses:
         '201':
           description: 已创建
@@ -1050,7 +1122,7 @@ paths:
               type: object
               required: [rule, anchorAt]
               properties:
-                rule: {type: string, example: 'monthly(byWeekday=MO, index=-1)'}
+                rule: {$ref: '#/components/schemas/RecurrenceRule'}
                 timeZone: {type: string, default: Asia/Shanghai}
                 anchorAt:
                   type: string
@@ -1065,6 +1137,16 @@ paths:
                 from: {type: string, format: date}
                 to: {type: string, format: date}
                 limit: {type: integer, minimum: 1, maximum: 500, default: 100}
+            example:
+              rule:
+                kind: monthly
+                dayOfMonth: 15
+              timeZone: Asia/Shanghai
+              anchorAt: '2026-11-15'
+              allDay: true
+              from: '2026-11-01'
+              to: '2027-01-31'
+              limit: 20
       responses:
         '200':
           description: 预览结果
@@ -1113,6 +1195,8 @@ paths:
               type: object
               properties:
                 reason: {type: string}
+            example:
+              reason: 项目暂停
       responses:
         '200':
           description: 暂停后的系列
@@ -1140,6 +1224,8 @@ paths:
               type: object
               properties:
                 nextRunAt: {type: string, format: date-time}
+            example:
+              nextRunAt: '2026-12-07T01:00:00Z'
       responses:
         '200':
           description: 恢复后的系列
@@ -1312,6 +1398,12 @@ paths:
               properties:
                 name: {type: string, maxLength: 60}
                 filter: {$ref: '#/components/schemas/ViewFilter'}
+            example:
+              name: 本周要做的
+              filter:
+                status: [not_started, in_progress]
+                orderDesc: false
+                includeClosed: false
       responses:
         '201':
           description: 已创建
@@ -1340,6 +1432,10 @@ paths:
                 ids:
                   type: array
                   items: {type: string}
+            example:
+              # 必须是当前全部视图 id 的一个排列；这里假设有两条，
+              # 实际请先 GET /api/v1/saved-views 取回来再整体重排。
+              ids: [8pXk2mQ0rT, 3nQ7vL1aZx]
       responses:
         '200':
           description: 重排后的完整列表
@@ -1384,6 +1480,9 @@ paths:
                 name: {type: string, maxLength: 60}
                 filter: {$ref: '#/components/schemas/ViewFilter'}
                 version: {type: integer}
+            example:
+              name: 本周要做的（改）
+              version: 2
       responses:
         '200':
           description: 修改后的视图
@@ -1485,6 +1584,9 @@ paths:
               properties:
                 taskId: {type: string}
                 date: {type: string, format: date, description: 留空表示今天}
+            example:
+              taskId: 8pXk2mQ0rT
+              date: '2026-11-28'
       responses:
         '200':
           description: 变更后的首页
@@ -1514,6 +1616,9 @@ paths:
               properties:
                 taskId: {type: string}
                 date: {type: string, format: date, description: 留空表示今天}
+            example:
+              taskId: 8pXk2mQ0rT
+              date: '2026-11-28'
       responses:
         '200':
           description: 变更后的首页
@@ -1544,6 +1649,10 @@ paths:
                 taskIds:
                   type: array
                   items: {type: string}
+            example:
+              from: '2026-11-27'
+              to: '2026-11-28'
+              taskIds: [8pXk2mQ0rT]
       responses:
         '200':
           description: 搬迁结果与新首页
@@ -1805,6 +1914,10 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ReminderInput'}
+            example:
+              triggerKind: before_start
+              offsetMinutes: 30
+              channels: [inapp]
       responses:
         '201':
           description: 已创建
@@ -1863,6 +1976,12 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ReminderInput'}
+            example:
+              triggerKind: before_start
+              offsetMinutes: 60
+              channels: [inapp, email]
+              enabled: true
+              version: 2
       responses:
         '200':
           description: 已修改
@@ -1907,6 +2026,8 @@ paths:
               type: object
               properties:
                 until: {type: string, format: date-time, description: 为空表示取消延后}
+            example:
+              until: '2026-11-28T10:00:00Z'
       responses:
         '200':
           description: 已延后
@@ -2024,6 +2145,12 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ChannelConfigInput'}
+            example:
+              kind: webhook
+              name: 团队群机器人
+              config:
+                url: 'https://example.com/hooks/abc'
+              enabled: true
       responses:
         '201':
           description: 已创建
@@ -2063,6 +2190,8 @@ paths:
                 targetId:
                   type: string
                   description: 只测某一条配置时给出；省略则测该类型的全部配置
+            example:
+              kind: inapp
       responses:
         '200':
           description: 测试结果（成功与失败都是 200）
@@ -2090,6 +2219,13 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ChannelConfigInput'}
+            example:
+              kind: webhook
+              name: 团队群机器人（改）
+              config:
+                url: 'https://example.com/hooks/def'
+              enabled: false
+              version: 2
       responses:
         '200':
           description: 已修改
@@ -2182,6 +2318,11 @@ paths:
                   properties:
                     p256dh: {type: string}
                     auth: {type: string}
+            example:
+              endpoint: 'https://push.example.com/send/abc123'
+              keys:
+                p256dh: BOr8k2mQ0rT8pXk2mQ0rT8pXk2mQ0rT8pXk2mQ0rT
+                auth: 8pXk2mQ0rT
       responses:
         '201':
           description: 已登记
@@ -2206,6 +2347,8 @@ paths:
               required: [endpoint]
               properties:
                 endpoint: {type: string, format: uri}
+            example:
+              endpoint: 'https://push.example.com/send/abc123'
       responses:
         '204':
           description: 已退订
@@ -2241,6 +2384,9 @@ paths:
               properties:
                 enabled: {type: boolean}
                 local: {type: string, example: '09:00', description: HH:MM 本地时刻}
+            example:
+              enabled: true
+              local: '09:00'
       responses:
         '200':
           description: 已更新
@@ -2275,6 +2421,8 @@ paths:
                   items:
                     type: string
                     enum: [inapp, webpush, email, dingtalk, feishu, webhook]
+            example:
+              channels: [inapp, email]
       responses:
         '200':
           description: 已更新
@@ -2351,6 +2499,10 @@ paths:
                   minimum: 1
                   maximum: 1440
                 note: {type: string, maxLength: 500}
+            example:
+              date: '2026-11-28'
+              minutes: 90
+              note: 上午写发布说明
       responses:
         '201':
           description: 已登记
@@ -2386,6 +2538,11 @@ paths:
                 minutes: {type: integer, minimum: 1, maximum: 1440}
                 note: {type: string, maxLength: 500}
                 version: {type: integer}
+            example:
+              date: '2026-11-28'
+              minutes: 120
+              note: 补记半小时
+              version: 2
       responses:
         '200':
           description: 已修改
@@ -2657,6 +2814,8 @@ paths:
                   enum: [manual]
                   default: manual
                   description: 只接受 manual；定时备份由服务端自行触发
+            example:
+              kind: manual
       responses:
         '201':
           description: 已生成
@@ -2735,6 +2894,10 @@ paths:
                   pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
                   example: '03:00'
                 keep: {type: integer, minimum: 1, maximum: 365}
+            example:
+              enabled: true
+              dailyAt: '03:00'
+              keep: 7
       responses:
         '200':
           description: 已更新
@@ -3177,6 +3340,27 @@ components:
         timeZone: {type: string, default: Asia/Shanghai}
         version: {type: integer, description: 修改时必填}
 
+    RecurrenceRule:
+      type: object
+      description: |
+        重复规则。字段按 `kind` 取用，其余留空。用对象而不是字符串：
+        字符串 DSL 无法在字段增删时校验，客户端拼错一个字母只会静默失效。
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [daily, weekly, monthly, yearly, monthly_last_weekday, after_completion]
+        interval: {type: integer, minimum: 1, description: 每 n 个单位，缺省 1}
+        weekdays:
+          type: array
+          description: weekly 必填且非空。1=周一 … 7=周日（ISO 8601）
+          items: {type: integer, minimum: 1, maximum: 7}
+        dayOfMonth: {type: integer, minimum: 1, maximum: 31, description: monthly/yearly；不支持负数}
+        month: {type: integer, minimum: 1, maximum: 12, description: yearly 必填}
+        unit: {type: string, enum: [day, hour], description: after_completion 的间隔单位}
+        until: {type: string, format: date, description: 本地日期，含当天}
+        count: {type: integer, minimum: 1, description: 总次数上限，与 until 先到先止}
+
     RecurrenceSeries:
       type: object
       properties:
@@ -3187,9 +3371,12 @@ components:
           type: string
           description: 与模板分开存：改了模板所在项目，已生成的实例不该搬家
         rule:
-          type: string
-          example: 'weekly(byDay=MO,WE,FR)'
-          description: 规则字符串，语法见开发文档 3.2
+          type: object
+          description: 规则对象，字段按 `kind` 取用；与创建时提交的一致
+          example:
+            kind: weekly
+            interval: 1
+            weekdays: [1, 3, 5]
         timeZone: {type: string}
         anchorAt: {type: string, description: 起点，库里一律存 RFC 3339}
         untilAt: {type: [string, 'null'], format: date-time}

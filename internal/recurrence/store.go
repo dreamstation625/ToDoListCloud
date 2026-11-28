@@ -18,6 +18,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
@@ -185,12 +186,27 @@ func (s *Store) Create(in CreateInput) (Series, error) {
 	}
 
 	// 第一次发生直接标成已物化，指向模板资源本身。
+	//
+	// 这里有一层业务约束：`uq_occurrence_resource` 让一个资源只能属于
+	// 一条发生记录，所以**一个模板只能挂一条重复系列**。不显式拦下来的
+	// 话，第二次创建会撞唯一索引，一路冒到 HTTP 层变成 500「服务内部错误」
+	// ——调用方看到的是「服务器坏了」，而真实原因是他重复用了同一个模板，
+	// 完全无从推断。
 	key := keyFor(a, anchorLocal)
 	if _, err := tx.Exec(
 		`INSERT INTO recurrence_occurrences(series_id, occurrence_key, planned_at,
 		        resource_id, state, created_at, updated_at)
 		 VALUES (?,?,?,?, 'materialized', ?, ?)`,
 		id, key, anchor.UTC().Format(time.RFC3339), in.ResourceID, ts, ts); err != nil {
+		// 按索引名判断，不笼统匹配 "UNIQUE constraint failed"——
+		// 与 attachment.go 里同一套理由：笼统匹配会把任何唯一索引冲突
+		// 都解释成「模板重复」，把真正的其它约束问题盖掉。
+		if strings.Contains(err.Error(), "uq_occurrence_resource") ||
+			(strings.Contains(err.Error(), "UNIQUE constraint failed") &&
+				strings.Contains(err.Error(), "recurrence_occurrences.resource_id")) {
+			return Series{}, apierr.New(apierr.RecurrenceInvalidRule,
+				"该模板已经挂了一条重复系列；一个模板只能有一条，请先删除原有的系列")
+		}
 		return Series{}, fmt.Errorf("写入首次发生: %w", err)
 	}
 

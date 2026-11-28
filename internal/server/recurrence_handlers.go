@@ -1,11 +1,65 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
 	"github.com/dreamstation625/ToDoListCloud/internal/recurrence"
 )
+
+// rulePayload 是请求里的 `rule` 字段，**两种写法都接受**。
+//
+// 为什么两种都收：响应里 `series.rule` 是一个 JSON 对象（`recurrence.Rule`
+// 直接序列化），但请求里历史上要求传「对象的 JSON 字符串」，因为领域层
+// `Parse` 吃的是字符串。于是同一个字段在同一份 API 里一进一出两种形态：
+//
+//	POST 时： "rule": "{\"kind\":\"weekly\",\"weekdays\":[1,3,5]}"
+//	GET  时： "rule": {"kind":"weekly","weekdays":[1,3,5]}
+//
+// 这个不对称对调用方是实打实的坑——把读到的对象原样回传会得到
+// 「不是合法的规则对象」，而错误信息不会告诉他要先 stringify 一次。
+// 本仓库的阶段 4 验收脚本就是这样包的：先 json.dumps 再嵌进请求体。
+//
+// 两种都收之后，这条不对称对调用方就无害了；内部仍统一成字符串交给
+// 领域层，`Parse` 的严格校验（含 DisallowUnknownFields）一行不改。
+type rulePayload struct {
+	// raw 是最终交给 recurrence.Parse 的字符串。
+	raw string
+}
+
+// UnmarshalJSON 接收对象或字符串。
+func (p *rulePayload) UnmarshalJSON(b []byte) error {
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		p.raw = ""
+		return nil
+	}
+
+	// 字符串形态：取引号里的内容作为规则 JSON 原文。
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		p.raw = s
+		return nil
+	}
+
+	// 对象形态：原样作为规则 JSON 原文。不重新编码——重新编码会把
+	// 未知字段一起带过去，让 Parse 的 DisallowUnknownFields 失去意义。
+	if trimmed[0] == '{' {
+		p.raw = string(trimmed)
+		return nil
+	}
+
+	return fmt.Errorf("rule 必须是对象或对象的 JSON 字符串，实际是 %s", trimmed)
+}
+
+// String 返回给领域层的规则字符串。
+func (p rulePayload) String() string { return p.raw }
 
 // handleStartTask 把任务置为进行中。
 //
@@ -27,13 +81,13 @@ func (s *Server) handleStartTask(w http.ResponseWriter, r *http.Request) {
 // handleCreateSeries 为一条任务挂上重复规则。
 func (s *Server) handleCreateSeries(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ResourceType string `json:"resourceType"`
-		ResourceID   string `json:"resourceId"`
-		ProjectID    string `json:"projectId"`
-		Rule         string `json:"rule"`
-		TimeZone     string `json:"timeZone"`
-		AnchorAt     string `json:"anchorAt"`
-		AllDay       *bool  `json:"allDay"`
+		ResourceType string      `json:"resourceType"`
+		ResourceID   string      `json:"resourceId"`
+		ProjectID    string      `json:"projectId"`
+		Rule         rulePayload `json:"rule"`
+		TimeZone     string      `json:"timeZone"`
+		AnchorAt     string      `json:"anchorAt"`
+		AllDay       *bool       `json:"allDay"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		apierr.Write(w, err)
@@ -57,7 +111,7 @@ func (s *Server) handleCreateSeries(w http.ResponseWriter, r *http.Request) {
 		ResourceType: rt,
 		ResourceID:   body.ResourceID,
 		ProjectID:    body.ProjectID,
-		Rule:         body.Rule,
+		Rule:         body.Rule.String(),
 		TimeZone:     body.TimeZone,
 		AnchorAt:     body.AnchorAt,
 		AllDay:       body.AllDay,
@@ -94,9 +148,9 @@ func (s *Server) handleGetSeries(w http.ResponseWriter, r *http.Request) {
 // 前端画预览、验收脚本断言「每月最后一个工作日」都调它。
 func (s *Server) handlePreviewSeries(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Rule     string `json:"rule"`
-		TimeZone string `json:"timeZone"`
-		AnchorAt string `json:"anchorAt"`
+		Rule     rulePayload `json:"rule"`
+		TimeZone string      `json:"timeZone"`
+		AnchorAt string      `json:"anchorAt"`
 		// AllDay 显式指定精度。省略时按 anchorAt 的格式推断——
 		// 传 "2026-11-25" 是日期精度，传 RFC 3339 是分钟精度。
 		// 显式传的必要性见 recurrence.PreviewRequest.AllDay 的注释。
@@ -110,7 +164,7 @@ func (s *Server) handlePreviewSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	occs, err := s.series.Preview(recurrence.PreviewRequest{
-		Rule:     body.Rule,
+		Rule:     body.Rule.String(),
 		TimeZone: body.TimeZone,
 		Anchor:   body.AnchorAt,
 		AllDay:   body.AllDay,
@@ -125,7 +179,7 @@ func (s *Server) handlePreviewSeries(w http.ResponseWriter, r *http.Request) {
 	// 完成后重复没有可预览的未来：返回空列表并显式标记，
 	// 让前端提示「完成后自动生成下一次」而不是画一条空时间轴。
 	completionBased := false
-	if rule, err := recurrence.Parse(body.Rule); err == nil {
+	if rule, err := recurrence.Parse(body.Rule.String()); err == nil {
 		completionBased = rule.IsCompletionBased()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
