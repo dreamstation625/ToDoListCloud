@@ -393,6 +393,9 @@ delete_digests() {
   done
 
   echo "小计：删除 ${deleted} 个，跳过 ${skipped} 个"
+  # 机器可读的结论行，供 CI 判定用。故意用 ASCII：
+  # 中文在 annotation / 不同 locale 下做条件匹配踩过坑，判定不该依赖它。
+  echo "RESULT deleted=${deleted} skipped=${skipped} failed=${failed}"
   return "$failed"
 }
 

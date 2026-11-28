@@ -125,21 +125,16 @@ printf '%s\n' "$out"
   echo
 } >> "$summary"
 
-# 候选全部「已不存在」时（通常是拿假 digest 验权限），顺手做一次无损探针：
-# 对某个仍被标签引用的 digest 发 DELETE，期望 403。
-# 这样「权限是否真的在 registry 侧生效」有了确定性答案，
-# 而不仅仅依赖 JWT 里的声明。被引用的 manifest 删不掉，零风险。
+# 权限探针：只在「本轮什么都没删成」时跑，用来确认 delete 权限
+# 在 registry 侧真的生效（而不是只在 JWT 声明里存在）。
 #
-# 注意这里用 grep -F 精确匹配「跳过 ... 已不存在」里的固定片段，
-# 并用 || true 兜住 grep 无匹配时的非零退出——虽然当前 shell 没开 -e，
-# 但不该依赖这一点。
-all_gone=0
-if [[ "$code" -eq 0 ]] && printf '%s\n' "$out" | grep -qF "已不存在"; then
-  all_gone=1
-fi
-echo "::notice::探针判定: code=${code} 已不存在命中=${all_gone} 标签首行=${tags%%$'\n'*}"
+# 判定用下方 RESULT 行的 ASCII 计数，不依赖中文关键字匹配：
+# runner 上 `grep -F "已不存在"` 实测返回未命中，这类写法不可靠。
+deleted_n="$(printf '%s\n' "$out" | sed -n 's/.*RESULT deleted=\([0-9]*\) .*/\1/p' | tail -n1)"
+deleted_n="${deleted_n:-0}"
+echo "::notice::本轮删除数=${deleted_n} 退出码=${code}"
 
-if [[ "$all_gone" -eq 1 ]]; then
+if [[ "$code" -eq 0 && "$deleted_n" -eq 0 ]]; then
   protected_digest="$(printf '%s\n' "$tags" | head -n1 | cut -f2)"
   echo "::notice::探针目标 digest=${protected_digest}"
   if [[ -n "$protected_digest" ]]; then
@@ -154,8 +149,6 @@ if [[ "$all_gone" -eq 1 ]]; then
       echo '```'
       echo
     } >> "$summary"
-    # 探针结论也写成 annotation。step summary 没有 API，
-    # 只有 annotation 能事后取到，否则这个验证等于没留下证据。
     if [[ "$probe_code" -ne 0 ]]; then
       echo "::error::权限探针未通过：$(printf '%s\n' "$probe_out" | tail -n1)"
     else
