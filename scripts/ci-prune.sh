@@ -125,18 +125,16 @@ printf '%s\n' "$out"
   echo
 } >> "$summary"
 
-# 权限探针：只在「本轮什么都没删成」时跑，用来确认 delete 权限
-# 在 registry 侧真的生效（而不是只在 JWT 声明里存在）。
+# 权限探针：每次都跑，用来确认 delete 权限在 registry 侧真的生效。
 #
-# 判定用下方 RESULT 行的 ASCII 计数，不依赖中文关键字匹配：
-# runner 上 `grep -F "已不存在"` 实测返回未命中，这类写法不可靠。
-deleted_n="$(printf '%s\n' "$out" | sed -n 's/.*RESULT deleted=\([0-9]*\) .*/\1/p' | tail -n1)"
-deleted_n="${deleted_n:-0}"
-echo "::notice::本轮删除数=${deleted_n} 退出码=${code}"
-
-if [[ "$code" -eq 0 && "$deleted_n" -eq 0 ]]; then
+# 为什么无条件跑：Docker Hub 对**不存在**的 digest 执行 DELETE 也返回 202，
+# 所以「删成功」的计数完全不能证明权限——删一个假 digest 也会算成功。
+# 唯一可靠的信号是拿一个**仍被标签引用**的 digest 去删，看返回 403 还是 401。
+# 被引用的 manifest 删不掉，所以这个探针零风险；它同时也是唯一能区分
+# 「权限没通」与「东西本来就不存在」的手段。
+if [[ -n "$tags" ]]; then
   protected_digest="$(printf '%s\n' "$tags" | head -n1 | cut -f2)"
-  echo "::notice::探针目标 digest=${protected_digest}"
+  echo "::notice::权限探针目标 digest=${protected_digest}"
   if [[ -n "$protected_digest" ]]; then
     probe_out="$(bash "$prune" probe "$repo" "$protected_digest" 2>&1)"
     probe_code=$?
