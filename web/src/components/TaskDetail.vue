@@ -75,6 +75,31 @@ async function loadAttachments() {
   }
 }
 
+/* ---- 逾期催办 ----
+   催办是「每天到点还没完成就催一次」，与提醒规则是两套东西：
+   提醒是「这次任务的一次性通知」，催办是「逾期后的持续加压」。
+   界面上因此分开——合成一个开关会让用户以为「关掉催办就不会再有
+   任何提醒」。
+
+   这段必须在下面那个 immediate watch **之前**定义。watch 的
+   immediate 是同步执行的，回调里会调 loadNudge()；若它还在下面，
+   此刻 const 尚未初始化，浏览器直接抛
+   `ReferenceError: Cannot access 'u' before initialization`（压缩后
+   变量名），整页白屏。 */
+const nudge = ref<NudgeSetting | null>(null)
+const nudgeBusy = ref(false)
+const nudgeErr = ref('')
+
+async function loadNudge() {
+  nudgeErr.value = ''
+  try {
+    nudge.value = await api.get<NudgeSetting>(`/api/v1/tasks/${props.task.id}/nudge`)
+  } catch {
+    // 催办信息拉不到不影响主流程，静默降级为不显示。
+    nudge.value = null
+  }
+}
+
 // 切换不同任务时重置本地编辑态，否则会带着上一条的内容。
 watch(
   () => props.task.id,
@@ -95,25 +120,6 @@ watch(
   },
   { immediate: true },
 )
-
-/* ---- 逾期催办 ----
-   催办是「每天到点还没完成就催一次」，与提醒规则是两套东西：
-   提醒是「这次任务的一次性通知」，催办是「逾期后的持续加压」。
-   界面上因此分开——合成一个开关会让用户以为「关掉催办就不会再有
-   任何提醒」。 */
-const nudge = ref<NudgeSetting | null>(null)
-const nudgeBusy = ref(false)
-const nudgeErr = ref('')
-
-async function loadNudge() {
-  nudgeErr.value = ''
-  try {
-    nudge.value = await api.get<NudgeSetting>(`/api/v1/tasks/${props.task.id}/nudge`)
-  } catch {
-    // 催办信息拉不到不影响主流程，静默降级为不显示。
-    nudge.value = null
-  }
-}
 
 async function patchNudge(patch: { enabled?: boolean; local?: string }) {
   if (nudgeBusy.value) return
