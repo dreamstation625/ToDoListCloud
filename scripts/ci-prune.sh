@@ -96,6 +96,8 @@ if [[ "$scope_code" -ne 0 ]]; then
   echo "::error::令牌未获得删除权限，清理必然失败：$(printf '%s\n' "$scope" | tail -n2 | head -n1)"
   exit 2
 fi
+# 权限结论同时写成 notice：summary 没有 API 可读，只有 annotation 能事后取到。
+echo "::notice::$(printf '%s\n' "$scope" | grep -E '获授的 actions|结论' | tr '\n' ' ')"
 
 # 候选拆成数组再传，不用 `${DIGESTS}` 直接展开：
 # 一是 set -u 下未定义会炸，二是空串展开成「零个参数」时
@@ -127,8 +129,19 @@ printf '%s\n' "$out"
 # 对某个仍被标签引用的 digest 发 DELETE，期望 403。
 # 这样「权限是否真的在 registry 侧生效」有了确定性答案，
 # 而不仅仅依赖 JWT 里的声明。被引用的 manifest 删不掉，零风险。
-if [[ "$code" -eq 0 ]] && printf '%s\n' "$out" | grep -q '已不存在'; then
+#
+# 注意这里用 grep -F 精确匹配「跳过 ... 已不存在」里的固定片段，
+# 并用 || true 兜住 grep 无匹配时的非零退出——虽然当前 shell 没开 -e，
+# 但不该依赖这一点。
+all_gone=0
+if [[ "$code" -eq 0 ]] && printf '%s\n' "$out" | grep -qF "已不存在"; then
+  all_gone=1
+fi
+echo "::notice::探针判定: code=${code} 已不存在命中=${all_gone} 标签首行=${tags%%$'\n'*}"
+
+if [[ "$all_gone" -eq 1 ]]; then
   protected_digest="$(printf '%s\n' "$tags" | head -n1 | cut -f2)"
+  echo "::notice::探针目标 digest=${protected_digest}"
   if [[ -n "$protected_digest" ]]; then
     probe_out="$(bash "$prune" probe "$repo" "$protected_digest" 2>&1)"
     probe_code=$?
