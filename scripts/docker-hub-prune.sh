@@ -44,6 +44,9 @@
 #   scripts/docker-hub-prune.sh sweep <repo> <digest> [<digest>...]
 #       先取全部标签构成保护区，再删除参数里不在保护区的 digest。
 #       这是给 CI 用的入口：可以一次传入多个候选，安全的会删、有标签的会跳过。
+#   scripts/docker-hub-prune.sh check-scope <repo>
+#       只读诊断：打印令牌对仓库实际获得的 actions，确认有没有 delete。
+#       不发起任何删除，用来排查「权限到底通没通」。
 #
 # 环境变量：
 #   DOCKERHUB_USERNAME  Docker Hub 用户名（删除时需要）
@@ -213,6 +216,67 @@ registry_token() {
   printf '%s' "$response" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'
 }
 
+# 只读诊断：把换来的 JWT 解开，打印它对目标仓库实际获得了哪些 actions。
+#
+# 为什么需要它：DELETE 一个「不存在的 digest」会返回 404，而 404 既可能
+# 意味着「有权限、东西不在」，也可能意味着「没权限」被某些中间层吞掉，
+# 无法据此判断令牌到底有没有 delete。而去删一个真实镜像代价太大。
+# JWT 的 access 字段是 auth 服务自己签的，里面写明的 actions 才是铁证。
+#
+# 注意这里**不打印 token 本身**，只解出 payload 里的权限声明。
+cmd_check_scope() {
+  local repo="${1:-}"
+  [[ -n "$repo" ]] || die "用法: $0 check-scope <repo>"
+  require_credentials
+
+  local token payload
+  token="$(registry_token "$repo")"
+  [[ -n "$token" ]] || die "registry token 为空"
+
+  # JWT 是 header.payload.signature 三段 base64url，取中间那段解。
+  payload="$(printf '%s' "$token" | cut -d. -f2)"
+  # base64url 的 - 和 _ 要换回 + 和 /，再补齐 = 让 base64 -d 能吃下。
+  case $(( ${#payload} % 4 )) in
+    2) payload="${payload}==" ;;
+    3) payload="${payload}=" ;;
+  esac
+  payload="$(printf '%s' "$payload" | tr -- '-_' '+/')"
+
+  printf '%s' "$payload" | base64 -d 2>/dev/null | python3 -c "$(cat <<'PY'
+import json
+import sys
+
+repo = sys.argv[1]
+raw = sys.stdin.read()
+try:
+    claims = json.loads(raw)
+except json.JSONDecodeError:
+    print("错误: 无法解析 JWT payload", file=sys.stderr)
+    sys.exit(2)
+
+# 只关心目标仓库那一条 access 声明。
+hit = None
+for entry in claims.get("access", []) or []:
+    if entry.get("name") == repo:
+        hit = entry
+        break
+
+if hit is None:
+    print(f"令牌里没有对 {repo} 的授权声明（access 为空说明请求的 scope 被全部降权）")
+    print(f"完整 access: {json.dumps(claims.get('access'), ensure_ascii=False)}")
+    sys.exit(1)
+
+actions = hit.get("actions") or []
+print(f"仓库 {repo} 获授的 actions: {' '.join(actions) or '（无）'}")
+if "delete" in actions:
+    print("结论: 已获得 delete 权限，删除路径可用")
+else:
+    print("结论: 缺少 delete 权限，删除会被拒")
+    sys.exit(1)
+PY
+)" "$repo"
+}
+
 # 删除一批 digest。返回 0 表示没有真实失败（跳过也算成功）。
 delete_digests() {
   local repo="$1"
@@ -350,6 +414,10 @@ main() {
     sweep)
       [[ $# -ge 2 ]] || die "用法: $0 sweep <repo> <digest> [<digest>...]"
       cmd_sweep "$@"
+      ;;
+    check-scope)
+      [[ $# -eq 1 ]] || die "用法: $0 check-scope <repo>"
+      cmd_check_scope "$@"
       ;;
     *)
       die "未知子命令: $cmd"

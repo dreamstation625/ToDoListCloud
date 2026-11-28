@@ -77,6 +77,26 @@ if [[ "$tags_code" -ne 0 ]]; then
   exit "$tags_code"
 fi
 
+# 把令牌实际获得的 actions 也打出来（只读，不解 token 内容以外的任何东西）。
+# 之前 exit 2 查了很久，本质上就是「不知道令牌到底有没有 delete」，
+# 有了这一行，权限状态从推测变成可读。
+scope="$(bash "$prune" check-scope "$repo" 2>&1)"
+scope_code=$?
+printf '%s\n' "$scope"
+{
+  echo "**令牌权限**"
+  echo
+  echo '```'
+  printf '%s\n' "$scope"
+  echo '```'
+  echo
+} >> "$summary"
+
+if [[ "$scope_code" -ne 0 ]]; then
+  echo "::error::令牌未获得删除权限，清理必然失败：$(printf '%s\n' "$scope" | tail -n2 | head -n1)"
+  exit 2
+fi
+
 # 候选拆成数组再传，不用 `${DIGESTS}` 直接展开：
 # 一是 set -u 下未定义会炸，二是空串展开成「零个参数」时
 # sweep 会因缺少 digest 而报用法错(2)，那种红是噪音。
