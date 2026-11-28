@@ -32,6 +32,7 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/logging"
 	"github.com/dreamstation625/ToDoListCloud/internal/probe"
 	"github.com/dreamstation625/ToDoListCloud/internal/server"
+	"github.com/dreamstation625/ToDoListCloud/web"
 )
 
 // 由构建脚本通过 -ldflags 注入。
@@ -39,6 +40,13 @@ var (
 	version = "dev"
 	commit  = "none"
 	builtAt = "unknown"
+	// frontendAt 是前端产物的构建时间，由构建脚本读 web/dist 的 mtime 注入。
+	//
+	// 单独记这一项，是因为「二进制是新编的、里面装的前端却是旧的」这种
+	// 状态毫无征兆：编译成功、启动正常、界面能开，只是内容落后于源码。
+	// 有了它，version 命令和启动日志就能直接看出前端是什么时候构建的，
+	// 与二进制自身的 builtAt 一比就知道有没有脱节。
+	frontendAt = "unknown"
 )
 
 func main() {
@@ -58,6 +66,7 @@ func main() {
 	case "version":
 		fmt.Printf("todolistcloud %s (commit %s, built %s, %s/%s)\n",
 			version, commit, builtAt, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("frontend built %s\n", frontendAt)
 	case "init-user":
 		err = runInitUser(args)
 	case "reset-password":
@@ -122,6 +131,16 @@ func runServe(args []string) error {
 	defer closer.Close()
 
 	log.Info("启动 ToDoListCloud", "version", version, "dataDir", cfg.DataDir, "listen", cfg.Listen)
+	// 单列一行前端构建时间：与上面的 builtAt 对照即可发现「前端没重建」。
+	log.Info("前端产物", "builtAt", frontendAt)
+
+	// 前端是否可用在编译期就定死了（embed 进二进制）。这里提前在日志里
+	// 说一句，是为了避免「服务起来了、API 正常、打开页面一片空白」这种
+	// 最难自查的状态：用户通常先怀疑浏览器或反代，而不是二进制没嵌前端。
+	if !web.HasIndex() {
+		log.Warn("二进制内没有前端产物，页面不可用（API 仍正常）。" +
+			"请在仓库根目录执行 ./build.sh 或 build.bat 重新构建")
+	}
 
 	if err := ensureLocalFS(cfg.DataDir); err != nil {
 		return err
@@ -149,7 +168,12 @@ func runServe(args []string) error {
 		log.Info("迁移完成", "versions", res.Applied, "snapshot", res.SnapshotPath)
 	}
 
-	srv := server.New(cfg, pools, log, server.BuildInfo{Version: version, Commit: commit, BuiltAt: builtAt})
+	srv := server.New(cfg, pools, log, server.BuildInfo{
+		Version:    version,
+		Commit:     commit,
+		BuiltAt:    builtAt,
+		FrontendAt: frontendAt,
+	})
 
 	httpServer := &http.Server{
 		Addr:              cfg.Listen,

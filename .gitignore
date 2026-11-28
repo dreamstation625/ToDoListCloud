@@ -7,7 +7,14 @@
 *.test
 /coverage.out
 /coverage/
-/web/dist/
+# 前端产物不入库，但 dist 目录本身必须存在：
+# go:embed all:dist 需要它才能编译通过，否则 clone 后直接 go build
+# 会报 pattern all:dist: no matching files found。
+#
+# 注意这里用 /web/dist/* 而不是 /web/dist/：后者排除的是整个目录，
+# git 不会进入被排除的目录，下面的 ! 例外就永远不生效。
+/web/dist/*
+!/web/dist/.gitkeep
 node_modules/
 .vite/
 

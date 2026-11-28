@@ -18,6 +18,7 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/project"
 	"github.com/dreamstation625/ToDoListCloud/internal/task"
 	"github.com/dreamstation625/ToDoListCloud/internal/view"
+	"github.com/dreamstation625/ToDoListCloud/web"
 )
 
 // Server 汇聚 HTTP 层依赖。
@@ -41,6 +42,9 @@ type BuildInfo struct {
 	Version string
 	Commit  string
 	BuiltAt string
+	// FrontendAt 是前端产物的构建时间。为 "unknown" 说明是直接 go build
+	// 编出来的，前端时间没有注入——此时很可能嵌的是历史遗留的旧产物。
+	FrontendAt string
 }
 
 // New 构造 Server。
@@ -264,6 +268,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"builtAt":    s.build.BuiltAt,
 		"timeZone":   s.cfg.TimeZone,
 		"apiVersion": "v1",
+		// 前端产物的构建时间与是否存在，用于排查「界面是旧的」这类问题。
+		// 部署后不用登服务器看文件时间，一个 GET /api/v1/meta 就能确认
+		// 二进制里装的是哪一次构建的前端。
+		"frontendBuiltAt": s.build.FrontendAt,
+		"frontendPresent": web.HasIndex(),
 		// 本实例能否把 Office 三类转成可预览的 PDF。
 		//
 		// 转换器是可选组件：没装 LibreOffice 时 Office 附件只能下载。

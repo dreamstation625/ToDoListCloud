@@ -15,6 +15,12 @@
 Dockerfile      text eol=lf
 Makefile        text eol=lf
 
+# Windows 批处理一律 CRLF。
+# cmd.exe 能把 LF 也当行尾，但 GOTO/LABEL 解析在纯 LF 下出过问题，
+# 而且批次文件本来就是 Windows 专用，用原生行尾最省事。
+*.bat           text eol=crlf
+*.cmd           text eol=crlf
+
 # GitHub Actions 工作流
 *.yml           text eol=lf
 *.yaml          text eol=lf
