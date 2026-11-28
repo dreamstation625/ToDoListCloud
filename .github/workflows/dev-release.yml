@@ -268,9 +268,27 @@ jobs:
           DIGESTS: ${{ inputs.prune_digests }}
         run: |
           repo="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
-          echo "当前标签与 digest："
-          scripts/docker-hub-prune.sh list-tags "$repo"
+          # 输出同时写进 step summary：日志需要 actions:read 才能通过 API 读，
+          # 而 summary 走普通接口就能看到，排查时不必去网页翻。
+          exec > >(tee -a "$GITHUB_STEP_SUMMARY") 2>&1
+          echo "## 清理悬空镜像"
           echo
-          echo "待清理候选：${DIGESTS}"
+          echo "仓库：\`${repo}\`"
+          echo
+          echo "当前标签与 digest："
+          echo '```'
+          scripts/docker-hub-prune.sh list-tags "$repo"
+          echo '```'
+          echo
+          echo "待清理候选：\`${DIGESTS}\`"
+          echo
+          echo '```'
+          set +e
           # shellcheck disable=SC2086  # 这里就是要按空格拆成多个参数
           scripts/docker-hub-prune.sh sweep "$repo" ${DIGESTS}
+          code=$?
+          set -e
+          echo '```'
+          echo
+          echo "退出码：${code}"
+          exit "$code"
