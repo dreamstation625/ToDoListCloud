@@ -85,6 +85,25 @@ let suppress = false
 /** 初始化超时定时器，见 build() 末尾。 */
 let bootTimer: number | undefined
 
+/**
+ * 当前该用哪套配色。
+ *
+ * Vditor 的 theme.current 写死成 light 时，深色主题下整块编辑区是一片
+ * 死白的 380px 高画布——它比页面里任何元素都亮，视线全被吸过去，
+ * 深色模式等于白做。所以这里必须跟着 <html data-theme> 走。
+ *
+ * 取值来源与 auth store 的 applyTheme() 一一对应：有 data-theme 就用它，
+ * 没有（= system）则看系统偏好。
+ */
+function resolveTheme(): 'dark' | 'light' {
+  const attr = document.documentElement.getAttribute('data-theme')
+  if (attr === 'dark') return 'dark'
+  if (attr === 'light') return 'light'
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+}
+/** 建编辑器时的配色，用于判断主题切换后是否需要重建。 */
+let builtTheme: 'dark' | 'light' = 'light'
+
 function destroy() {
   clearTimeout(bootTimer)
   stopObserver()
@@ -98,6 +117,8 @@ function build(initial: string) {
   destroy()
   host.value.innerHTML = ''
   initError.value = ''
+
+  builtTheme = resolveTheme()
 
   const v = new Vditor(host.value, {
     mode: mode.value,
@@ -147,8 +168,10 @@ function build(initial: string) {
     preview: {
       // 分屏模式下默认同时显示源码与预览。
       mode: mode.value === 'sv' ? 'both' : 'editor',
-      theme: { current: 'light', path: `${VENDOR_CDN}/dist/css/content-theme` },
-      hljs: { enable: true, lineNumber: false, style: 'github' },
+      // 跟随页面主题，见 resolveTheme()。写死 light 会让深色模式里
+      // 出现一块刺眼的白板。
+      theme: { current: builtTheme, path: `${VENDOR_CDN}/dist/css/content-theme` },
+      hljs: { enable: true, lineNumber: false, style: builtTheme === 'dark' ? 'github-dark' : 'github' },
       math: { engine: 'KaTeX' },
       /**
        * 把正文里的 attachment://<id> 换成真实可访问的 URL。
@@ -338,6 +361,44 @@ function stopObserver() {
   observer = null
 }
 
+/**
+ * 跟随主题切换重建编辑器。
+ *
+ * Vditor 的配色在构造时就定死了（正文主题靠 <link> 引入的 css、
+ * 高亮靠 hljs 的样式注入），运行时改不动。所以主题一变就整块重建。
+ *
+ * 用 MutationObserver 盯 <html data-theme> 是唯一不需要改 auth store
+ * 的办法：applyTheme() 只是 setAttribute，没有导出事件。顺便也监听
+ * 系统偏好，处理 data-theme 缺席（= system）时用户改系统设置的情况。
+ */
+let themeObserver: MutationObserver | null = null
+let mql: MediaQueryList | null = null
+
+function onThemeMaybeChanged() {
+  const next = resolveTheme()
+  if (next === builtTheme || !vd.value) return
+  // 重建时把当前内容带过去，readValue 负责还原 attachment:// 形式。
+  const current = readValue()
+  build(current)
+}
+
+function startThemeWatch() {
+  themeObserver = new MutationObserver(onThemeMaybeChanged)
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  })
+  mql = window.matchMedia?.('(prefers-color-scheme: dark)') ?? null
+  mql?.addEventListener('change', onThemeMaybeChanged)
+}
+
+function stopThemeWatch() {
+  themeObserver?.disconnect()
+  themeObserver = null
+  mql?.removeEventListener('change', onThemeMaybeChanged)
+  mql = null
+}
+
 /** 切换模式。内容原样带过去。 */
 function switchMode(next: Mode) {
   if (next === mode.value) return
@@ -371,8 +432,14 @@ watch(
   () => build(props.modelValue ?? ''),
 )
 
-onMounted(() => build(props.modelValue ?? ''))
-onBeforeUnmount(destroy)
+onMounted(() => {
+  build(props.modelValue ?? '')
+  startThemeWatch()
+})
+onBeforeUnmount(() => {
+  stopThemeWatch()
+  destroy()
+})
 </script>
 
 <template>
@@ -517,6 +584,33 @@ onBeforeUnmount(destroy)
 }
 
 /*
+  把 Vditor 自带的调色板顶掉，改用它自己的变量名接设计令牌。
+
+  Vditor 的 .vditor--dark 是一套独立的灰蓝系统（#24292e / #2f363d /
+  #d1d5da），跟本项目的暖调纸面和玉色强调完全不是一路；如果留着它，
+  深色模式下正文区会是一块冷灰的「异类」，和周围对不上。它内部所有
+  颜色都走这几个变量，所以只要覆盖变量就能整块接上，不用逐个元素去改。
+
+  变量放在 .md 上而不是 .md-host 上：Vditor 初始化时会把 vditor 类加到
+  容器**自己**身上（跑起来之后 .md-host 的 className 是 "md-host vditor"），
+  所以 `.md-host :deep(.vditor)` 这种后代选择器一个都匹配不到——之前
+  深色下正文区一直是白板，就是因为变量写在那里，从未生效过。变量可继承，
+  放到外层容器最稳。
+*/
+.md {
+  --border-color: var(--border);
+  --second-color: var(--hairline);
+  --panel-background-color: var(--bg-elevated);
+  --toolbar-background-color: var(--bg-subtle);
+  --toolbar-icon-color: var(--text-faint);
+  --toolbar-icon-hover-color: var(--accent);
+  --textarea-background-color: var(--bg-elevated);
+  --textarea-text-color: var(--text);
+  --heading-border-color: var(--text-ghost);
+  --blockquote-color: var(--text-muted);
+}
+
+/*
   高度交给 Vditor 自己管（配置里设了 height），这里只保证宽度铺满、
   边框圆角跟主题一致。Vditor 会往这个容器里塞自己的 .vditor 节点。
 */
@@ -524,11 +618,104 @@ onBeforeUnmount(destroy)
   width: 100%;
 }
 
-.md-host :deep(.vditor) {
-  background: var(--bg);
+/* 容器本身就是 .vditor，直接在这个元素上写，不用 :deep。
+   （同 scoped 块里的 .md-host 是带 data-v 的，能匹配到。） */
+.md-host.vditor {
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   transition: border-color var(--dur-fast) var(--ease);
+}
+
+/* 正文区与分屏源码区：Vditor 用 --panel-background-color 上色，
+   但那套变量的默认值是浅色主题的白，且 .vditor-reset 还硬编码了
+   color: #24292e。两处都得显式压掉，否则深色下是白底黑字。 */
+.md-host :deep(.vditor-reset),
+.md-host :deep(.vditor-sv) {
+  background-color: var(--bg-elevated);
+  color: var(--text);
+}
+
+/* 引用块与分隔线跟着墨色阶走，不用 Vditor 的灰。 */
+.md-host :deep(.vditor-reset blockquote) {
+  border-left-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.md-host :deep(.vditor-reset hr) {
+  border-top-color: var(--hairline);
+}
+
+/*
+  行内代码。Vditor 默认给它一块半透明蓝底（rgba(66,133,244,.36)）——
+  那是它自己工具栏高亮用的蓝，放在正文里既不是本项目的颜色，深色下
+  还是一块明显的亮斑。改成跟纸面下沉色一致，靠边框说明「这是一段代码」。
+*/
+.md-host :deep(.vditor-reset code:not(.hljs)) {
+  padding: 1px 5px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xs);
+  color: var(--text);
+  font-size: 0.92em;
+}
+
+.md-host :deep(.vditor-reset pre code) {
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+.md-host :deep(.vditor-reset pre) {
+  background: var(--bg-sunken);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+}
+
+/* 表格斑马纹。Vditor 里这条写死成 #fff，深色下会横插一道白条。 */
+.md-host :deep(.vditor-reset table tbody tr:nth-child(2n)) {
+  background: transparent;
+}
+
+.md-host :deep(.vditor-reset table th),
+.md-host :deep(.vditor-reset table td) {
+  border-color: var(--border);
+}
+
+/*
+  任务列表的复选框。Vditor 完全没给这个控件写样式，用的是浏览器原生
+  13px 方块；深色下只剩一条几乎看不见的细边，用户不知道那里能点。
+  这里重画成和任务列表同一个勾选框语言：圆角方块、选中填充玉色。
+*/
+.md-host :deep(.vditor-task input[type='checkbox']) {
+  width: 15px;
+  height: 15px;
+  margin: 0 0.45em 0 -1.55em;
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  /* appearance:none 后原生勾号会消失，用背景图补一个 */
+  appearance: none;
+  cursor: pointer;
+  vertical-align: -2px;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.md-host :deep(.vditor-task input[type='checkbox']:hover) {
+  border-color: var(--accent);
+}
+
+.md-host :deep(.vditor-task input[type='checkbox']:checked) {
+  background: var(--success) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.3 2.3L9.5 3.8' fill='none' stroke='%23fff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 11px no-repeat;
+  border-color: var(--success);
+}
+
+.md-host :deep(.vditor-task input[type='checkbox']:focus-visible) {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 /* 聚焦时整块编辑器加一圈柔光，和输入框是同一套语言 */

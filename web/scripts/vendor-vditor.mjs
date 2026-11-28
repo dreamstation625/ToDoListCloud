@@ -48,14 +48,17 @@ const files = [
   'js/i18n/zh_CN.js',
   // 工具栏图标（ant 一套就够）
   'js/icons/ant.js',
-  // 正文排版主题
+  // 正文排版主题。light / dark 两套都要：深色界面下用 light.css
+  // 会在正文区留下一大块白底，比周围任何元素都亮。
   'css/content-theme/light.css',
+  'css/content-theme/dark.css',
   // 公式支持
   'js/katex/katex.min.js',
   'js/katex/katex.min.css',
   'js/katex/mhchem.min.js',
-  // 代码块配色
+  // 代码块配色，与正文明暗主题配对
   'js/highlight.js/styles/github.min.css',
+  'js/highlight.js/styles/github-dark.min.css',
 ]
 
 let total = 0

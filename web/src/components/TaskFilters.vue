@@ -375,12 +375,34 @@ function hasActive(): boolean {
 }
 
 @media (max-width: 640px) {
+  /*
+    390px 下这一条塞不下三样东西：搜索框、排序下拉、升序箭头。
+    实测结果是排序文字被截成「默认（」，后面直接断了——比不放更糟，
+    因为用户看到的是一个没有意义的残句。所以改成两行：
+    第一行只放搜索，第二行放排序。
+  */
   .bar {
+    flex-wrap: wrap;
     padding: 0 10px;
   }
 
+  .search {
+    flex: 1 1 100%;
+    padding: 2px 0 3px;
+  }
+
+  /* 两行之间不画分隔线：这一整块外面已经有边框和圆角，
+     内部再切一刀就变成「两个控件硬拼在一个框里」，反而更碎。
+     间距也压到最小——它们是一组，不该看着像两个独立的框。 */
+  .sorters {
+    width: 100%;
+    padding: 0 0 4px;
+  }
+
+  /* 第二行给了整行宽度，排序文字可以完整展开，不需要限宽 */
   .ghost-select {
-    max-width: 70px;
+    max-width: none;
+    flex: 1 1 auto;
   }
 
   /* 手机上「共 N 条」放到筛选胶囊上方，不跟胶囊抢横向空间。
@@ -397,15 +419,17 @@ function hasActive(): boolean {
     margin-bottom: 2px;
   }
 
+  /*
+    胶囊改成换行而不是横滚。
+    一共 6 个胶囊（4 个状态 + 仅逾期 + 存为视图），390px 下正好两行。
+    横滚虽然省高度，但最后一个会被裁在视口边缘，显示成半个「存」字——
+    既难看，也让人以为界面坏了。换行让 6 个条件一眼全在，符合
+    「筛选器要能一眼看清有哪些条件」的基本要求。
+  */
   .chip-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .chip-row::-webkit-scrollbar {
-    display: none;
   }
 
   .chip {

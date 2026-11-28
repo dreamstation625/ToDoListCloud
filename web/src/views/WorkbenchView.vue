@@ -558,10 +558,16 @@ h1 {
     position: static;
     max-height: none;
     padding-right: 0;
-    padding-bottom: var(--sp-3);
+    padding-bottom: 0;
     border-right: none;
     border-bottom: 1px solid var(--hairline);
     overflow-y: visible;
+    /* 收起状态下这里必须没有行间距。
+       .left 是 flex 列，gap 对「高度归零但仍在布局里」的 .left-body
+       照样生效，于是折叠条下方会空出 20px，再叠上下内边距和 .work 的
+       行间距，标题上方就多出五十几像素的空白，看着像布局坏了。
+       展开时的间距改由 .left-body 的 padding-top 提供。 */
+    gap: 0;
   }
 
   /* 折叠按钮：一行「项目与视图」加箭头，36px 高，够点 */
@@ -608,9 +614,14 @@ h1 {
       padding-top var(--dur-slow) var(--ease-out);
   }
 
+  /* 展开时先给 8px 间距，再在底部留出与分隔线的距离 */
+  .left.open {
+    padding-bottom: var(--sp-3);
+  }
+
   .left.open .left-body {
     max-height: 70vh;
-    padding-top: var(--sp-2);
+    padding-top: var(--sp-3);
     overflow-y: auto;
   }
 }

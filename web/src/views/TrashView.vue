@@ -122,13 +122,25 @@ function projectName(t: TrashedTask): string {
 
 <template>
   <AppShell>
+    <div class="tbody">
     <header class="head">
       <div class="head-main">
         <p class="eyebrow">回收站</p>
         <h1 class="display">已删除</h1>
         <p class="sub">删除的任务会先到这里，恢复后回到原项目。</p>
       </div>
-      <button class="btn btn-ghost danger" type="button" :disabled="loading || !items.length" @click="purgeAll">
+      <!-- 空的时候不显示。
+           留一个 disabled 的红框在那儿，等于在最显眼的位置挂一句
+           「你不能这么做」——既没有信息量，又让空页面看着像出错了。
+           有东西可清才出现，且是描边而非实心：这是不可逆操作，
+           不该长得比页面标题更吸引人。 -->
+      <button
+        v-if="items.length"
+        class="btn btn-ghost danger sm"
+        type="button"
+        :disabled="loading"
+        @click="purgeAll"
+      >
         清空回收站
       </button>
     </header>
@@ -216,17 +228,40 @@ function projectName(t: TrashedTask): string {
       {{ loading ? '加载中…' : '加载更多' }}
     </button>
 
+    <!-- 计数放右侧与列表左边缘对齐，而不是居中。
+         这一页是单列清单，居中会正好落在「标题」和「操作按钮」之间
+         那片空地上，看起来像一个孤立的数字。 -->
     <p v-if="items.length" class="foot">共 {{ total }} 条</p>
+    </div>
   </AppShell>
 </template>
 
 <style scoped>
+/* 整页收在 760px。
+   回收站是列表页，每行只有「标题 + 元信息 …… 恢复 / 彻底删除」。
+   铺满 1180px 时标题在最左、按钮在最右，中间隔了近一千像素，
+   用户要点「彻底删除」得先把视线横穿整屏去找——既慢又容易点错行。 */
+.tbody {
+  max-width: 760px;
+}
+
 .head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--sp-4);
   margin-bottom: var(--sp-5);
+}
+
+/* 窄屏下标题与按钮上下排。
+   390px 里「已删除」这个标题被按钮挤到只剩一半宽时会折行，
+   而这是页面上最大的一个字，折行看着像排版事故。 */
+@media (max-width: 640px) {
+  .head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-3);
+  }
 }
 
 .head-main {
@@ -307,7 +342,7 @@ h1 {
 .list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -317,11 +352,20 @@ h1 {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  padding: 10px;
-  border-radius: var(--radius-sm);
+  padding: 11px 10px;
   transition:
     background-color var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
+}
+
+/* 行间用发丝线分开，而不是靠 gap。
+   条目自带操作按钮（恢复 / 彻底删除），两行贴得太近时很容易
+   把鼠标移到上一行去点——不可逆操作点错行的代价太大，
+   一条 1px 的线是最省事的防线。
+   用 border-top 不用 box-shadow：圆角元素的 box-shadow 在
+   hover 换背景时会被背景层挡住，线就时有时无。 */
+.item + .item {
+  border-top: 1px solid var(--hairline);
 }
 
 .item:hover {
@@ -410,10 +454,9 @@ h1 {
 }
 
 .foot {
-  margin-top: var(--sp-3);
+  margin-top: var(--sp-4);
   color: var(--text-ghost);
   font-size: var(--fs-xs);
-  text-align: center;
 }
 
 /* ------------------------------- 空状态 -------------------------------- */

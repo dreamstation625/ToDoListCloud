@@ -16,12 +16,17 @@ import { mkdirSync } from 'node:fs'
 const BASE = process.argv[2] || 'http://127.0.0.1:5180'
 const OUT = process.argv[3] || 'build/ui-shots'
 const arg = (k, d) => {
-  const hit = process.argv.find((a) => a.startsWith(`--${k}=`))
-  return hit ? hit.split('=')[1] : d
+  const p = `--${k}=`
+  const hit = process.argv.find((a) => a.startsWith(p))
+  // 不能用 split('=')[1]：--probe 的值里经常有 '='（`bg=`、`cls=`），
+  // 那样会被截在第一个等号处，得到的是一段语法错误的残片。
+  return hit ? hit.slice(p.length) : d
 }
 const W = Number(arg('width', '1440'))
 const H = Number(arg('height', '1000'))
 const THEME = arg('theme', '')
+/** --probe=<js 表达式>：在各页面截完后执行一次，打印结果。用于查计算样式。 */
+const PROBE = arg('probe', '')
 const USER = arg('user', 'owner')
 const PASS = arg('pass', 'DevPassw0rd!')
 
@@ -98,14 +103,16 @@ const shot = async (name) => {
 }
 const evalJs = async (expr) => {
   const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })
+  // 表达式自身报错时 value 是 undefined，错误在 exceptionDetails 里，
+  // 不打出来就只能看到「probe = undefined」，白等一轮。
+  const ex = r?.result?.exceptionDetails
+  if (ex) console.log('  eval 异常：', ex.exception?.description || ex.text)
   return r?.result?.result?.value
 }
 
-// 主题：在 localStorage 里预置，页面加载后应用
-if (THEME) {
-  await nav(`${BASE}/login`)
-  await evalJs(`localStorage.setItem('tdc-theme', ${JSON.stringify(THEME)})`)
-}
+/* 主题由服务端偏好决定（auth store 在 App.vue 挂载时用 user.preferences.theme
+   覆盖 DOM），所以不能靠 localStorage 预置——那一步会被后到的 applyTheme
+   冲掉。必须登录之后再调偏好接口，见下面切换的那段。 */
 
 // 登录
 await nav(`${BASE}/login`)
@@ -126,6 +133,25 @@ await evalJs(`(() => {
   return 'clicked'
 })()`)
 await sleep(2500)
+
+/* 登录完成后再切主题：此时才有会话与 CSRF cookie。
+   改完必须重新导航，否则 DOM 上的 data-theme 还是旧值。 */
+if (THEME) {
+  const status = await evalJs(`(async () => {
+    const csrf = (document.cookie.match(/tdc_csrf=([^;]+)/) || [])[1] || ''
+    const r = await fetch('/api/v1/preferences', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ theme: ${JSON.stringify(THEME)} }),
+    })
+    return r.status
+  })()`)
+  console.log('  主题切换为', THEME, '→', status)
+  await nav(`${BASE}/tasks`)
+  await sleep(1000)
+  const applied = await evalJs(`document.documentElement.getAttribute('data-theme') || 'system'`)
+  console.log('  data-theme =', applied)
+}
 
 // 路径对应 web/src/router.ts：'/' 是「我的一天」，工作台在 '/tasks'。
 const pages = [
@@ -164,6 +190,20 @@ if (opened === 'clicked') {
   await shot('task-detail')
 } else {
   console.log('  跳过详情截图：', opened)
+}
+
+if (PROBE) {
+  const raw = await send('Runtime.evaluate', {
+    expression: `(async () => { ${PROBE} })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  })
+  const out = raw?.result?.result?.value
+  if (out === undefined) {
+    console.log('  probe 原始回包：', JSON.stringify(raw).slice(0, 600))
+  } else {
+    console.log('  probe =', typeof out === 'string' ? out : JSON.stringify(out, null, 2))
+  }
 }
 
 if (errors.length) {

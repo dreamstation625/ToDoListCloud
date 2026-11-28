@@ -47,7 +47,6 @@ const dateText = computed(() => (myday.data?.date ? formatLocalDate(myday.data.d
    用户来这一页的目的就是「知道还剩多少」。 */
 const total = computed(() => myday.data?.items.length ?? 0)
 const doneCount = computed(() => (myday.data?.items ?? []).filter((i) => i.status === 'completed').length)
-const progress = computed(() => (total.value ? (doneCount.value / total.value) * 100 : 0))
 
 async function onCreated(title: string) {
   try {
@@ -125,6 +124,11 @@ function dismissCarried() {
 
 <template>
   <AppShell>
+    <!-- 这一页是「读」，不是「扫」：任务标题短、每行信息少。
+         让它铺满 1180px 的话，1440 屏上会出现一条从左到右拉得很长的
+         单列，视线每次换行都要横跨半屏。收在 720px（约 60~70 个汉字宽，
+         正是舒适阅读区间）更像一张当天的手写清单。 -->
+    <div class="page">
     <header class="head">
       <p class="eyebrow">我的一天</p>
       <h1 class="display">{{ dateText || '今天' }}</h1>
@@ -132,8 +136,23 @@ function dismissCarried() {
       <!-- 进度紧跟在日期下面，作为日期的一行注脚。
            放到右上角会悬在空处，跟内容没有关系。 -->
       <div v-if="total" class="progress" :title="`已完成 ${doneCount} / ${total}`">
-        <span class="progress-track" aria-hidden="true">
-          <span class="progress-fill" :style="{ width: `${progress}%` }" />
+        <!-- 做成刻度而不是细线：0/8 时填充宽度为 0，一条 3px 的轨道在
+             纸面上几乎看不出来，用户只看到一句「已完成 0 / 8」悬在那儿。
+             刻度的空槽本身就说明「还有 8 格要走」。 -->
+        <span
+          class="progress-scale"
+          role="progressbar"
+          :aria-valuenow="doneCount"
+          aria-valuemin="0"
+          :aria-valuemax="total"
+          :aria-label="`今天已完成 ${doneCount} 条，共 ${total} 条`"
+        >
+          <span
+            v-for="i in total"
+            :key="i"
+            class="tick"
+            :class="{ filled: i <= doneCount }"
+          />
         </span>
         <span class="progress-text">
           已完成 <strong>{{ doneCount }}</strong> / {{ total }}
@@ -238,10 +257,15 @@ function dismissCarried() {
       <p class="empty-hint">在上面写下一件想做的事，或者去项目里挑几条加进今天。</p>
       <RouterLink class="btn btn-ghost" to="/tasks">去挑几条</RouterLink>
     </div>
+    </div>
   </AppShell>
 </template>
 
 <style scoped>
+.page {
+  max-width: 720px;
+}
+
 .head {
   margin-bottom: var(--sp-5);
 }
@@ -258,6 +282,17 @@ h1 {
    一条 120px 的细线加一行小字，横向排在日期下方。
    这一页的目标是「看清还剩什么」，进度是背景信息，不该占主视觉。 */
 
+/*
+  刻度式进度。每一格对应一条任务，已完成的填成实心。
+
+  换成刻度不只是为了好看：
+    - 细线在 0% 时是一片空轨道，只有 3px 高、又用了下沉底色，在纸面上
+      几乎看不见，等于什么都没显示；
+    - 刻度还会告诉你「总共几条」——8 格和 3 格的长度不同，这条信息
+      比百分比更有用，却是细线给不出来的。
+  格子宽度固定、间距 3px，总宽度随任务数自然增长，超过约 20 条时
+  用 max-width 收住，不至于横穿整个页头。
+*/
 .progress {
   display: flex;
   align-items: center;
@@ -265,21 +300,30 @@ h1 {
   margin-top: var(--sp-3);
 }
 
-.progress-track {
-  display: block;
-  width: 120px;
-  height: 3px;
-  background: var(--bg-sunken);
-  border-radius: var(--radius-full);
-  overflow: hidden;
+.progress-scale {
+  display: flex;
+  max-width: 200px;
+  gap: 3px;
 }
 
-.progress-fill {
-  display: block;
-  height: 100%;
+.tick {
+  width: 5px;
+  height: 5px;
+  background: var(--border-strong);
+  border-radius: 1.5px;
+  transition:
+    background-color var(--dur) var(--ease),
+    transform var(--dur) var(--ease-spring);
+}
+
+.tick.filled {
   background: var(--success);
-  border-radius: inherit;
-  transition: width var(--dur-slow) var(--ease-out);
+}
+
+/* 最后完成的那一格轻轻弹一下，是这一页唯一的庆祝动作。
+   不做整行撒花——任务台是每天用的工具，不是打卡游戏。 */
+.tick.filled:last-of-type {
+  transform: scale(1.2);
 }
 
 .progress-text {
@@ -475,8 +519,8 @@ h1 {
 }
 
 @media (max-width: 640px) {
-  .progress-track {
-    width: 80px;
+  .progress-scale {
+    max-width: 120px;
   }
 
   .carried {
