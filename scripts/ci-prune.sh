@@ -141,8 +141,12 @@ if [[ "$code" -eq 0 ]] && printf '%s\n' "$out" | grep -q '已不存在'; then
       echo '```'
       echo
     } >> "$summary"
+    # 探针结论也写成 annotation。step summary 没有 API，
+    # 只有 annotation 能事后取到，否则这个验证等于没留下证据。
     if [[ "$probe_code" -ne 0 ]]; then
       echo "::error::权限探针未通过：$(printf '%s\n' "$probe_out" | tail -n1)"
+    else
+      echo "::notice::权限探针：$(printf '%s\n' "$probe_out" | tail -n1)"
     fi
   fi
 fi
