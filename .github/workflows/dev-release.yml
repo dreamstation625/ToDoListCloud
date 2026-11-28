@@ -311,4 +311,12 @@ jobs:
             echo "退出码：\`${code}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+          # 失败时把真实原因变成 annotation：::error:: 会被 check-runs
+          # 的 annotations 接口返回，而 step summary 与日志都读不到
+          # （前者没有 API，后者要 actions:read）。这样排查不必登网页。
+          if [[ "$code" -ne 0 ]]; then
+            first_line="$(printf '%s\n' "$out" | grep -m1 -E '错误|失败' || printf '%s\n' "$out" | head -n1)"
+            echo "::error::清理失败(退出码 ${code})：${first_line}"
+          fi
+
           exit "$code"
