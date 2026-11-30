@@ -605,7 +605,7 @@ function partMark(slot: Slot): string {
 
         <!-- 只有全天条目时给一条提示，说明为什么看不到小时轴 -->
         <p v-else class="no-timed">
-          这一周没有定时条目。在某一格双击可以新建一条日程。
+          本周没有日程。双击格子新建。
         </p>
       </div>
 

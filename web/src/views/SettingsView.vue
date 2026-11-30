@@ -245,7 +245,7 @@ const pushSupport = computed(() => {
     <section class="card">
       <div class="card-head">
         <h2>外观</h2>
-        <p class="desc">选择界面的明暗。跟随系统时会随操作系统的日夜切换自动变化。</p>
+        <p class="desc">跟随系统时随系统昼夜切换。</p>
       </div>
 
       <div class="segmented" role="radiogroup" aria-label="主题">
@@ -285,8 +285,8 @@ const pushSupport = computed(() => {
       <div class="card-head">
         <h2>通知渠道</h2>
         <p class="desc">
-          提醒可以同时发到多个渠道。站内通知和浏览器推送不需要配置；
-          其余四个要在这里填好凭据，否则勾了也发不出去。
+          提醒可同时发往多个渠道。站内通知与浏览器推送无需配置；
+          其余四个需先填凭据，未配置的渠道不会发出消息。
         </p>
       </div>
 
@@ -382,7 +382,7 @@ const pushSupport = computed(() => {
         <div class="field">
           <label class="field-label" for="cfg-name">名称</label>
           <input id="cfg-name" v-model="editing.name" class="input" type="text" maxlength="80" />
-          <p class="hint">用来区分同类配置，例如「工作邮箱」「研发群」。</p>
+          <p class="hint">用于区分同类配置，如「工作邮箱」。</p>
         </div>
 
         <div v-for="f in CHANNEL_FIELDS[editing.kind] ?? []" :key="f.key" class="field">
@@ -417,8 +417,7 @@ const pushSupport = computed(() => {
       <div class="card-head">
         <h2>浏览器推送</h2>
         <p class="desc">
-          开启后，即使没打开这个页面，也能在本机收到系统通知。
-          每台设备要单独开启——手机上开了，电脑上仍然是关的。
+          开启后即使未打开本页，也能在本机收到系统通知。每台设备需单独开启。
         </p>
       </div>
 
@@ -459,7 +458,7 @@ const pushSupport = computed(() => {
           <!-- 服务端就绪但没有任何设备订阅：这是最常见的「我配好了却收不到」，
                点破那一步在浏览器里 -->
           <p v-if="rem.pushKey && rem.pushKey.subscriptions === 0" class="hint">
-            还没有任何设备订阅。点上面的「开启本机推送」，浏览器会弹出授权提示，选「允许」。
+            还没有设备订阅。点上方「开启本机推送」并允许授权。
           </p>
 
           <Transition name="memo">
@@ -477,8 +476,8 @@ const pushSupport = computed(() => {
               <span v-if="d.failCount > 0" class="pip bad">连续失败 {{ d.failCount }} 次</span>
             </div>
             <p class="hint">
-              要停掉某一台，请在那台设备的浏览器里打开本页点「停止本机推送」；
-              连续失败 5 次或推送服务返回 404/410 的订阅会被自动摘除。
+              停用某台设备：在那台设备上打开本页点「停止本机推送」。
+              连续失败 5 次或推送服务返回 404/410 的订阅会自动移除。
             </p>
           </div>
         </template>
@@ -488,7 +487,7 @@ const pushSupport = computed(() => {
     <section class="card">
       <div class="card-head">
         <h2>账户与区域</h2>
-        <p class="desc">时区影响「今天」「逾期」的判定，以及所有时间的显示。</p>
+        <p class="desc">影响「今天」「逾期」的判定与时间显示。</p>
       </div>
 
       <!-- 定义列表用行分隔而不是卡片套卡片：这三项是纯展示，不需要边界 -->

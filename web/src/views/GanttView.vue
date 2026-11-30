@@ -635,7 +635,7 @@ function barX(row: Row): number {
 
       <div v-if="!wb.filter.projectId" class="empty">
         <p class="empty-title">先选一个项目</p>
-        <p class="empty-hint">甘特图按项目展示排期。去「全部任务」左侧挑一个项目。</p>
+        <p class="empty-hint">在左栏「项目」里选一个。</p>
       </div>
 
       <div v-else-if="loading && !data" class="chart-skeleton skeleton" aria-hidden="true" />
@@ -670,7 +670,7 @@ function barX(row: Row): number {
                   开工
                 </button>
               </div>
-              <div v-if="!rows.length" class="label-empty">窗口内没有排期任务</div>
+              <div v-if="!rows.length" class="label-empty">此区间内没有排期任务</div>
             </div>
           </div>
 
@@ -797,7 +797,7 @@ function barX(row: Row): number {
           <section v-if="showUnplanned && pendingOnly.length" class="panel">
             <h2 class="panel-title">
               未排期 · {{ pendingOnly.length }}
-              <span class="panel-hint">给个起点之后就能在时间轴上拖动</span>
+              <span class="panel-hint">设置起始日后可拖动排期</span>
             </h2>
             <ul class="pending">
               <li v-for="b in pendingOnly" :key="b.id" class="pending-item">

@@ -14,9 +14,9 @@ import AppShell from '@/components/AppShell.vue'
   <AppShell>
     <div class="wrap anim-fade-rise">
       <p class="code" aria-hidden="true">404</p>
-      <h1 class="display">这里没有东西</h1>
+      <h1 class="display">页面不存在</h1>
       <p class="hint">
-        这个地址可能已经失效，或者任务被删除了。回到「我的一天」继续吧。
+        地址已失效，或任务已删除。
       </p>
       <RouterLink class="btn" to="/">返回我的一天</RouterLink>
     </div>

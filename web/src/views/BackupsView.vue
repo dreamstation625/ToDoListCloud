@@ -279,15 +279,15 @@ function stateClass(s: string): string {
         </button>
       </div>
       <p class="block-hint">
-        备份包含数据库、全部附件和重复历史，可以在另一台实例上完整恢复。
-        打包过程会暂停附件的物理清理，因此中途删除附件不会产生「索引里有、
-        包里没有」的残包。整个过程可能持续几十秒到几分钟。
+        备份含数据库、全部附件与重复历史，可在另一台实例上完整恢复。
+        打包期间附件清理会暂停，不会产生索引与文件不一致的残包。
+        视数据量而定，通常需要几十秒到几分钟。
       </p>
       <!-- 生成中的进度提示：没有它，用户看到的是一个静止的界面，
            最可能的动作是再点一次——而每点一次就是一次完整打包。 -->
       <div v-if="store.creating" class="progress">
         <span class="progress-bar" aria-hidden="true" />
-        <span class="progress-text">正在导出数据库快照并打包附件…</span>
+        <span class="progress-text">正在打包数据与附件…</span>
       </div>
     </section>
 
@@ -334,9 +334,8 @@ function stateClass(s: string): string {
       </div>
 
       <p class="block-hint">
-        保留份数只作用于定时备份；手动备份永不自动清理——你特意存下来的东西
-        不该因为定时策略被删掉。改小保留份数会<strong>立刻</strong>按新值清理一次，
-        而不是等下一次备份顺带处理。
+        保留份数只作用于定时备份，手动备份不会被自动清理。
+        调小保留份数会<strong>立即</strong>按新值清理一次，不等下次备份。
       </p>
     </section>
 
@@ -352,7 +351,7 @@ function stateClass(s: string): string {
       </div>
 
       <p v-else-if="!runs.length" class="empty-hint quiet">
-        还没有备份。先点上面的「生成备份」存一份当前状态。
+        还没有备份。
       </p>
 
       <ul v-else class="runs">
@@ -373,8 +372,7 @@ function stateClass(s: string): string {
                  「磁盘满」和「权限不足」的处理方式完全不同。 -->
             <p v-if="r.state === 'failed' && r.error" class="run-err">{{ r.error }}</p>
             <p v-else-if="r.state === 'pending'" class="run-warn">
-              这条记录停在「进行中」。若是刚刚点的，请稍候；若已经很久，
-              说明打包过程中进程被中断，这份备份没有完成。
+              记录停在「进行中」。刚点的话请稍候；停留很久说明打包被中断，这份备份未完成。
             </p>
           </div>
 
@@ -422,10 +420,9 @@ function stateClass(s: string): string {
         <h2 class="sec-title">从备份恢复</h2>
       </div>
       <p class="block-hint">
-        上传一个备份包，先做完整校验（格式、结构、哈希、数据库完整性、
-        各表条数），通过后展示摘要，由你确认才真正执行。
-        <strong class="warn-text">恢复会覆盖当前全部数据</strong>，
-        恢复前会自动留一份当前数据库的快照。
+        上传备份包后先做完整校验（格式、结构、哈希、数据库完整性、各表条数），
+        通过后展示摘要，确认后才执行。<strong class="warn-text">恢复会覆盖全部数据</strong>，
+        执行前自动留一份当前数据库快照。
       </p>
 
       <input
@@ -478,7 +475,7 @@ function stateClass(s: string): string {
           <!-- 确认区 -->
           <div v-if="restoringID === p.restoreId" class="confirm-box">
             <p class="confirm-title">
-              这一步不可撤销。确认后当前全部数据会被这份备份替换。
+              不可撤销，全部数据将被替换。
             </p>
             <p class="confirm-hint">
               请输入文件名前几位 <code>{{ confirmToken }}</code> 以继续：
@@ -509,7 +506,7 @@ function stateClass(s: string): string {
               </button>
             </div>
             <p v-if="store.restoring" class="confirm-hint">
-              恢复期间实例不可写，所有写请求会返回 503。恢复完成后需要重新登录。
+              恢复期间写入返回 503，完成后需重新登录。
             </p>
           </div>
 

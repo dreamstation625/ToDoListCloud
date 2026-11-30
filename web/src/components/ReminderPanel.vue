@@ -357,7 +357,7 @@ const closedHint = computed(() =>
     </ul>
 
     <p v-else-if="!loading && !composing" class="hint">
-      还没有提醒。到点或逾期时，这个应用不会主动叫你。
+      没有提醒规则，到点不会通知。
     </p>
 
     <!-- 新建表单 -->
@@ -474,7 +474,7 @@ const closedHint = computed(() =>
             <!-- 失败原因来自渠道实现，是「能不能修好」的唯一线索 -->
             <p v-if="j.lastError" class="job-err">{{ j.lastError }}</p>
             <!-- 催办作业没有对应的提醒规则，标出来免得用户去找那条不存在的规则 -->
-            <p v-if="!j.reminderId" class="job-note">逾期催办（没有对应的提醒规则）</p>
+            <p v-if="!j.reminderId" class="job-note">逾期催办</p>
           </li>
         </ul>
       </div>

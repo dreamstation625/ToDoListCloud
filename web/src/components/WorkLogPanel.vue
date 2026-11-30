@@ -225,7 +225,7 @@ const byDate = computed(() => {
     <p v-if="deviation" class="wl-dev" :class="{ over: deviation.over }">
       {{ deviation.text }}
     </p>
-    <p v-if="closed" class="hint">任务已结束，不能再登记新工时；已有的记录照常保留。</p>
+    <p v-if="closed" class="hint">任务已结束，不能再登记工时。</p>
     <p v-if="err" class="alert alert-error">{{ err }}</p>
     <p v-if="store.error" class="alert alert-error">{{ store.error }}</p>
 
@@ -273,7 +273,7 @@ const byDate = computed(() => {
       </li>
     </ul>
 
-    <p v-else-if="!store.loading" class="hint">还没有登记过工时。</p>
+    <p v-else-if="!store.loading" class="hint">还没有工时记录。</p>
 
     <!-- 新建表单 -->
     <div v-if="composing" class="wl-compose">

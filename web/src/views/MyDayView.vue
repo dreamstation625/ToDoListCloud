@@ -163,7 +163,7 @@ function dismissCarried() {
     <p v-if="err" class="alert alert-error">{{ err }}</p>
     <p v-if="myday.error" class="alert alert-error">{{ myday.error }}</p>
 
-    <QuickAdd placeholder="往今天加一条…" @created="onCreated" />
+    <QuickAdd placeholder="加入今天，回车确定" @created="onCreated" />
 
     <!-- 跨日提示：昨天手动加入且仍未完成的，问一次要不要搬过来 -->
     <section v-if="carried.length" class="carried anim-fade-rise">
@@ -175,13 +175,13 @@ function dismissCarried() {
       </span>
       <div class="carried-body">
         <p class="carried-title">昨天有 {{ carried.length }} 条没做完</p>
-        <p class="carried-hint">不搬的会留在原项目，不会丢。</p>
+        <p class="carried-hint">未完成的仍留在原项目。</p>
         <ul class="carried-list">
           <li v-for="c in carried" :key="c.id">{{ c.title }}</li>
         </ul>
         <div class="carried-actions">
           <button class="btn sm" type="button" :disabled="carriedBusy" @click="carryOver(carried.map((c) => c.id))">
-            {{ carriedBusy ? '搬运中…' : '全部搬过来' }}
+            {{ carriedBusy ? '加入中…' : '全部加入今天' }}
           </button>
           <button class="btn btn-ghost sm" type="button" :disabled="carriedBusy" @click="dismissCarried">
             忽略
@@ -253,9 +253,9 @@ function dismissCarried() {
         <path class="accent" d="M28 11a17 17 0 0 1 0 34" stroke-dasharray="2 4" />
         <path d="M21 28.5l4.6 4.6L35 23" class="accent-solid" />
       </svg>
-      <p class="empty-title">今天还没有安排</p>
-      <p class="empty-hint">在上面写下一件想做的事，或者去项目里挑几条加进今天。</p>
-      <RouterLink class="btn btn-ghost" to="/tasks">去挑几条</RouterLink>
+      <p class="empty-title">今天还没有任务</p>
+      <p class="empty-hint">在上方添加，或去全部任务里挑。</p>
+      <RouterLink class="btn btn-ghost" to="/tasks">打开全部任务</RouterLink>
     </div>
     </div>
   </AppShell>

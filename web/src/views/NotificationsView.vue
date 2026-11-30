@@ -166,7 +166,7 @@ async function markAll() {
     <div v-else-if="!items.length" class="empty">
       <p class="empty-title">{{ store.unreadOnly ? '没有未读通知' : '还没有通知' }}</p>
       <p class="empty-hint">
-        任务到了提醒时刻，或者逾期被催办时，消息会出现在这里。
+        达到提醒时刻或被逾期催办时，消息会出现在这里。
       </p>
     </div>
 

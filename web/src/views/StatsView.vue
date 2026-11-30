@@ -341,7 +341,7 @@ const spanHint = computed(() => {
     <header class="head">
       <div>
         <p class="eyebrow">统计</p>
-        <h1 class="display">投入与节奏</h1>
+        <h1 class="display">统计</h1>
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost sm" type="button" :disabled="!!exporting" @click="doExport('csv')">
@@ -382,8 +382,7 @@ const spanHint = computed(() => {
       <div class="block-head">
         <h2 class="sec-title">概览</h2>
         <p class="block-hint">
-          窗口内<strong>创建</strong>或<strong>完成</strong>的任务都计入；
-          逾期率的分母是有截止时间的任务，不是全部。
+          统计<strong>创建</strong>与<strong>完成</strong>的任务。逾期率以有截止时间的任务为分母。
         </p>
       </div>
 
@@ -407,7 +406,7 @@ const spanHint = computed(() => {
           <span class="card-hint">逾期 / 有截止时间</span>
         </div>
       </div>
-      <p v-else class="empty-hint quiet">这一段时间没有数据。</p>
+      <p v-else class="empty-hint quiet">此区间没有数据。</p>
     </section>
 
     <!-- ------------------------------ 趋势 ------------------------------ -->
@@ -527,7 +526,7 @@ const spanHint = computed(() => {
           </span>
         </div>
       </div>
-      <p v-else-if="!st.loading" class="empty-hint quiet">这一段时间没有任务活动。</p>
+      <p v-else-if="!st.loading" class="empty-hint quiet">此区间没有任务活动。</p>
     </section>
 
     <!-- ---------------------------- 完成率 ---------------------------- -->
@@ -562,7 +561,7 @@ const spanHint = computed(() => {
             <div class="metric">
               <span class="m-label">按时完成</span>
               <span class="m-value">{{ pct(st.completion.onTimeRate) }}</span>
-              <span class="m-hint">分母是已完成且有截止快照的任务</span>
+              <span class="m-hint">以已完成且有截止时刻的任务计算</span>
             </div>
           </div>
         </div>
@@ -577,7 +576,7 @@ const spanHint = computed(() => {
             <span class="proj-count">{{ p.completed }}/{{ p.total - p.canceled }}</span>
           </li>
         </ul>
-        <p v-else class="empty-hint quiet">窗口内没有可计算完成率的任务。</p>
+        <p v-else class="empty-hint quiet">此区间没有可计算完成率的任务。</p>
       </div>
       <p v-else-if="!st.loading" class="empty-hint quiet">没有数据。</p>
     </section>
@@ -631,7 +630,7 @@ const spanHint = computed(() => {
         </ul>
       </div>
       <p v-else-if="!st.loading" class="empty-hint quiet">
-        这段时间没有登记过工时。在任务详情里添加第一笔。
+        此区间没有工时记录。
       </p>
     </section>
 
@@ -641,8 +640,8 @@ const spanHint = computed(() => {
         <h2 class="sec-title">数据</h2>
       </div>
       <p class="block-hint">
-        导出是「把数据带走」，备份是「把整个实例存下来」——备份包含数据库、
-        全部附件和重复历史，可以在另一台实例上完整恢复。恢复会覆盖当前全部数据。
+        导出只含任务数据；备份是整实例快照，含数据库、附件与重复历史，
+        可恢复到另一台实例，恢复会覆盖当前全部数据。
       </p>
       <div class="note-actions">
         <RouterLink class="btn sm" to="/backups">打开备份与恢复</RouterLink>

@@ -54,25 +54,26 @@ async function submit() {
           <span class="wordmark">ToDoListCloud</span>
         </div>
 
-        <h1 class="display statement">把要做的事<br />放在清楚的地方</h1>
+        <h1 class="display statement">待办与日程<br />同一处管理</h1>
 
-        <p class="lede">
-          自托管、单用户、数据在你自己手里。用项目分层，用「我的一天」聚焦当下，
-          用 Markdown 记下每一步是怎么做的。
-        </p>
+        <p class="lede">自托管，单用户，数据存在你自己的机器上。</p>
 
         <ul class="points">
           <li>
             <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M2.6 7.4l3 3 5.8-6.4" /></svg>
-            项目树与无限子任务
+            项目树与子任务
           </li>
           <li>
             <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M2.6 7.4l3 3 5.8-6.4" /></svg>
-            正文与附件随手记录
+            甘特图与日历
           </li>
           <li>
             <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M2.6 7.4l3 3 5.8-6.4" /></svg>
-            无账号体系，无外部依赖
+            Markdown 正文与附件
+          </li>
+          <li>
+            <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M2.6 7.4l3 3 5.8-6.4" /></svg>
+            备份与导出，可随时迁走
           </li>
         </ul>
       </div>
@@ -85,7 +86,7 @@ async function submit() {
     <section class="panel">
       <form class="form" @submit.prevent="submit">
         <p class="eyebrow">登录</p>
-        <h2 class="form-title">继续你的清单</h2>
+        <h2 class="form-title">输入账号密码</h2>
 
         <div class="field">
           <label for="username">用户名</label>

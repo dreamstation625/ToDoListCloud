@@ -127,7 +127,7 @@ function projectName(t: TrashedTask): string {
       <div class="head-main">
         <p class="eyebrow">回收站</p>
         <h1 class="display">已删除</h1>
-        <p class="sub">删除的任务会先到这里，恢复后回到原项目。</p>
+        <p class="sub">删除的任务会先进入这里。</p>
       </div>
       <!-- 空的时候不显示。
            留一个 disabled 的红框在那儿，等于在最显眼的位置挂一句
@@ -171,7 +171,7 @@ function projectName(t: TrashedTask): string {
         <path d="M20 21.5v10M28 21.5v10" class="faint" />
       </svg>
       <p class="empty-title">回收站是空的</p>
-      <p class="empty-hint">被删除的任务会在这里保留一段时间，随时可以恢复。</p>
+      <p class="empty-hint">删除的任务会保留一段时间，期间可以恢复。</p>
     </div>
 
     <TransitionGroup v-if="roots.length" name="row" tag="ul" class="list">
