@@ -46,6 +46,25 @@ func (s *Server) staticHandler() http.Handler {
 		}
 
 		name := strings.TrimPrefix(clean, "/")
+
+		/*
+		 * 以点开头的文件不对外提供，直接 404。
+		 *
+		 * 现实来源：web/dist/.gitkeep 是入库的占位文件，`go:embed all:dist`
+		 * 会把它打进二进制（all: 前缀正是为了包含点开头的文件，否则空 dist
+		 * 目录没法满足 embed 的「必须匹配到文件」要求）。于是它成了一个
+		 * 能直接访问的静态资源——`GET /.gitkeep` 会返回 200 和构建说明文字。
+		 * 内容本身无害，但没有理由把仓库内部说明暴露到公网。
+		 *
+		 * 不落进下面的 SPA 回退，是因为那样会返回一页 index.html，
+		 * 浏览器会把 /.gitkeep 当网页渲染；直接 404 语义更准确。
+		 * 同一规则顺带挡住 .DS_Store、.env 之类误入 dist 的文件。
+		 */
+		if hasDotSegment(name) {
+			http.NotFound(w, r)
+			return
+		}
+
 		if f, err := sub.Open(name); err == nil {
 			st, statErr := f.Stat()
 			f.Close()
@@ -77,6 +96,21 @@ func (s *Server) staticHandler() http.Handler {
 
 		serveIndex(w, r, sub, hasIndex)
 	})
+}
+
+// hasDotSegment 报告路径中是否存在以点开头的段（按 / 切分）。
+//
+// 只看段首而不是「包含点」，是因为 assets/index-Ds8EcSvJ.js 这类产物
+// 文件名里合法地含有多个点；真正要挡的是 .gitkeep、.DS_Store、.env
+// 这种整段以点开头的隐藏文件。中间段也检查，避免 dist/.git/xxx 之类
+// 的多层穿越。
+func hasDotSegment(name string) bool {
+	for _, seg := range strings.Split(name, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // setStaticCache 设置静态资源的缓存策略。
