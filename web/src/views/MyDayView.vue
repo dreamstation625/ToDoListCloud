@@ -262,8 +262,19 @@ function dismissCarried() {
 </template>
 
 <style scoped>
+/* 这一页是「读」而不是「扫」，所以收窄，但不该靠左：
+
+   `.page` 上一版只写了 max-width: 720px，而它是 .content-inner（本身
+   已 max-width: 1180px; margin: 0 auto）里的第一个块。于是 720px 贴着
+   这 1180px 的左边缘站住，右边空出 420px——实测 1440 宽下内容左留白
+   40px、右留白 420px。同一套外壳，别的页面左右各 40px 是平衡的，只有
+   这一页（和回收站）偏在左边，看起来就是「没对齐」。
+
+  margin: 0 auto 让这 720px 在可用宽度里居中：行宽还是 722px 左右，
+  没有变宽，只是整条内容带居中。 */
 .page {
   max-width: 720px;
+  margin: 0 auto;
 }
 
 .head {
