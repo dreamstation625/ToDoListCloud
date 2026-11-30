@@ -199,6 +199,62 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/v1/me/password:
+    post:
+      tags: [auth]
+      summary: 修改密码
+      description: |
+        需要提供当前密码。成功后：
+
+        - 立即改用新密码登录，旧密码失效；
+        - **撤销除当前会话外的所有会话**（其他设备需要重新登录）。
+
+        撤销其他会话是刻意的：用户改密码的动机通常是「怀疑别人知道了我的密码」，
+        旧会话若仍然有效，改密码就防不住这次泄露。发起本次修改的会话会被保留，
+        用户不会在改完密码后被自己踢下线。
+
+        新密码最短 10 位，且不能与当前密码相同。
+      security: [{sessionCookie: []}, {csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: {type: string, format: password}
+                newPassword:
+                  type: string
+                  format: password
+                  minLength: 10
+            example:
+              currentPassword: current-secret-123
+              newPassword: a-much-longer-new-secret
+      responses:
+        '204':
+          description: 已修改，无响应体
+        '400':
+          description: |
+            参数问题。`code` 区分四种情况，并附 `fields` 指明是哪一格：
+
+            | code | 含义 |
+            | --- | --- |
+            | `request.invalid_argument` | 字段为空 |
+            | `account.password_too_short` | 新密码不足 10 位 |
+            | `account.password_mismatch` | 当前密码不正确 |
+            | `account.password_reused` | 新密码与当前密码相同 |
+
+            `account.password_mismatch` **不是** 401：401 会被客户端当成会话失效
+            而跳转登录页，但用户此刻只是填错了旧密码，还应该留在设置页上。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/CSRFFailed'
+
   /api/v1/preferences:
     patch:
       tags: [auth]

@@ -242,6 +242,72 @@ const pushSupport = computed(() => {
   if (!('PushManager' in window)) return { ok: false, why: '这个浏览器不支持 Web Push。' }
   return { ok: true, why: '' }
 })
+
+/* ==========================================================================
+   修改密码
+   ========================================================================== */
+
+/**
+ * 表单状态。
+ *
+ * 三个字段都不做「实时校验提示」，只在提交后按服务端返回的 fields 标红。
+ * 理由：这是两格密码，用户从头到尾只有十几秒的注意力，边打边弹红字
+ * 会让「我正在输入」和「我输错了」两件事混在一起；提交后一次性说清楚
+ * 更省事，也和这个应用里其他表单的节奏一致。
+ */
+const pwd = ref({ current: '', next: '', confirm: '' })
+const pwdBusy = ref(false)
+const pwdMsg = ref('')
+const pwdErr = ref('')
+/** 服务端按字段返回的错误，键是 currentPassword / newPassword。 */
+const pwdFields = ref<Record<string, string>>({})
+
+/** 新密码最短长度，与服务端 auth.MinPasswordLen 保持一致。
+ *
+ * 这只是给用户一个提前的提示（`minlength` 与长度计数），真正的判定
+ * 在服务端——前端校验只是体验，不能当安全边界。 */
+const MIN_PWD = 10
+
+const canSubmitPwd = computed(
+  () => pwd.value.current !== '' && pwd.value.next !== '' && pwd.value.confirm !== '' && !pwdBusy.value,
+)
+
+function resetPwdForm() {
+  pwd.value = { current: '', next: '', confirm: '' }
+  pwdFields.value = {}
+}
+
+async function submitPassword() {
+  if (!canSubmitPwd.value) return
+  pwdMsg.value = ''
+  pwdErr.value = ''
+  pwdFields.value = {}
+
+  // 两次输入不一致在本地就拦下。这一条不值得往服务端跑一趟——
+  // 服务端根本不需要知道「确认」这一格。
+  if (pwd.value.next !== pwd.value.confirm) {
+    pwdFields.value = { confirm: '两次输入的新密码不一致' }
+    return
+  }
+
+  pwdBusy.value = true
+  try {
+    await auth.changePassword(pwd.value.current, pwd.value.next)
+    resetPwdForm()
+    pwdMsg.value = '密码已修改。其他设备上的登录已失效，需要重新登录。'
+  } catch (e) {
+    if (e instanceof ApiError) {
+      pwdErr.value = e.message
+      // 服务端的字段级错误直接映射到输入框上；键名换成表单用的
+      // confirm / next 两格之外的原名，模板里按原名取。
+      if (e.fields) pwdFields.value = e.fields
+    } else {
+      pwdErr.value = '修改失败，请稍后重试'
+    }
+  } finally {
+    pwdBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -518,6 +584,80 @@ const pushSupport = computed(() => {
           <dd>{{ auth.user?.preferences.overdueLimit }}</dd>
         </div>
       </dl>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>修改密码</h2>
+        <p class="desc">
+          改完后其他设备上的登录会失效，需要重新登录；当前这台保持登录。
+        </p>
+      </div>
+
+      <form class="pwd-form" @submit.prevent="submitPassword">
+        <div class="field">
+          <label class="field-label" for="pwd-current">当前密码</label>
+          <input
+            id="pwd-current"
+            v-model="pwd.current"
+            class="input"
+            type="password"
+            autocomplete="current-password"
+            :class="{ bad: pwdFields.currentPassword }"
+            :aria-invalid="!!pwdFields.currentPassword"
+            :aria-describedby="pwdFields.currentPassword ? 'pwd-current-err' : undefined"
+          />
+          <p v-if="pwdFields.currentPassword" id="pwd-current-err" class="field-err">
+            {{ pwdFields.currentPassword }}
+          </p>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="pwd-next">新密码</label>
+          <input
+            id="pwd-next"
+            v-model="pwd.next"
+            class="input"
+            type="password"
+            autocomplete="new-password"
+            :minlength="MIN_PWD"
+            :class="{ bad: pwdFields.newPassword }"
+            :aria-invalid="!!pwdFields.newPassword"
+            :aria-describedby="pwdFields.newPassword ? 'pwd-next-err' : 'pwd-next-hint'"
+          />
+          <p v-if="pwdFields.newPassword" id="pwd-next-err" class="field-err">
+            {{ pwdFields.newPassword }}
+          </p>
+          <p v-else id="pwd-next-hint" class="hint">
+            至少 {{ MIN_PWD }} 位{{ pwd.next && pwd.next.length < MIN_PWD ? `，还差 ${MIN_PWD - pwd.next.length} 位` : '' }}
+          </p>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="pwd-confirm">确认新密码</label>
+          <input
+            id="pwd-confirm"
+            v-model="pwd.confirm"
+            class="input"
+            type="password"
+            autocomplete="new-password"
+            :class="{ bad: pwdFields.confirm }"
+            :aria-invalid="!!pwdFields.confirm"
+          />
+          <p v-if="pwdFields.confirm" class="field-err">{{ pwdFields.confirm }}</p>
+        </div>
+
+        <Transition name="memo">
+          <p v-if="pwdMsg" class="note" role="status">{{ pwdMsg }}</p>
+        </Transition>
+        <p v-if="pwdErr" class="alert alert-error" role="alert">{{ pwdErr }}</p>
+
+        <div class="form-actions">
+          <button class="btn sm" type="submit" :disabled="!canSubmitPwd">
+            {{ pwdBusy ? '修改中…' : '修改密码' }}
+          </button>
+        </div>
+      </form>
     </section>
   </AppShell>
 </template>
@@ -965,6 +1105,29 @@ h3 {
 .mono {
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
+}
+
+/* ------------------------------- 修改密码 ------------------------------- */
+
+.pwd-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+/* 输入框出错时只换边框色 + 加一条左内阴影，不做抖动动画：
+   密码框抖动在很多浏览器里会连带触发密码管理器的提示，
+   反而盖住真正要读的错误文字。 */
+.input.bad {
+  border-color: var(--danger);
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.field-err {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
 }
 
 /* -------------------------------- 动效 --------------------------------- */

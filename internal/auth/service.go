@@ -147,6 +147,102 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 	return err
 }
 
+// MinPasswordLen 是新密码的最小长度。
+//
+// 与 `init-user` / `reset-password` 两个命令里的 10 位保持一致。
+// 这条规则现在有三个地方需要，因此提到 auth 包里作为唯一出处——
+// 之前是两条命令行各自写了一次字面量 10，再加一处界面改密，
+// 漏改任何一个都会让「命令行能设的密码界面设不了」这种怪事出现。
+const MinPasswordLen = 10
+
+// 修改密码的失败原因。用哨兵错误而不是把 apierr 直接塞进来：
+// auth 包目前只依赖 apierr 的通用码，改密的具体失败语义属于
+// 业务判断，交给 server 层翻译成错误码更合适。
+var (
+	// ErrPasswordTooShort 新密码不满足长度要求。
+	ErrPasswordTooShort = errors.New("密码长度不足")
+	// ErrPasswordMismatch 当前密码不对。
+	ErrPasswordMismatch = errors.New("当前密码不正确")
+	// ErrPasswordReused 新密码与当前密码相同。
+	ErrPasswordReused = errors.New("新密码与当前密码相同")
+)
+
+// ChangePassword 修改当前使用者的密码。
+//
+// 三件事必须一起做，缺一个都会留下安全隐患：
+//
+//  1. 校验当前密码。不校验的话，拿到一个已登录的浏览器（比如公用电脑上
+//     没退出）就能把账号直接锁死，攻击者换成自己的密码，本人再也进不来。
+//  2. 换掉哈希。argon2id 每次都用新盐，所以同一个密码两次的哈希也不同。
+//  3. **撤销其他所有会话**，只保留发起本次修改的这一条。
+//     密码是「凭证泄露」场景下的最后一道闸：用户改密码的动机通常就是
+//     「怀疑别人知道我的密码」。如果旧会话还能继续用，改密码就只是让
+//     本人换了个登录方式，泄露的那条会话仍然活着——这正是改密码最该
+//     防住的事。
+//
+// keepSessionID 传当前会话的 ID，它会被保留下来，用户不会在改完密码后
+// 被自己踢下线（那个体验极差，而且会让人以为改失败了）。
+// 传空串表示一条都不留（目前没有调用方这么用，留着给将来可能的
+// 「在别处强制下线」场景）。
+func (s *Service) ChangePassword(ctx context.Context, userID int64, keepSessionID, currentPassword, newPassword string) error {
+	if len(newPassword) < MinPasswordLen {
+		return ErrPasswordTooShort
+	}
+	if currentPassword == newPassword {
+		return ErrPasswordReused
+	}
+
+	var stored string
+	err := s.pools.Read().QueryRowContext(ctx,
+		`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&stored)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return apierr.New(apierr.Unauthorized, "使用者不存在")
+		}
+		return fmt.Errorf("查询密码哈希: %w", err)
+	}
+
+	ok, err := VerifyPassword(stored, currentPassword)
+	if err != nil {
+		return fmt.Errorf("校验当前密码: %w", err)
+	}
+	if !ok {
+		return ErrPasswordMismatch
+	}
+
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return fmt.Errorf("生成新密码哈希: %w", err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.pools.Write().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开启事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
+		hash, now, userID); err != nil {
+		return fmt.Errorf("更新密码哈希: %w", err)
+	}
+
+	// 撤销除当前会话外的全部会话。用 id != ? 而不是先查后删，
+	// 省一次往返，也避免「查完到删之间又有新登录」的窗口。
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET revoked_at = ?
+		  WHERE user_id = ? AND revoked_at IS NULL AND id <> ?`,
+		now, userID, keepSessionID); err != nil {
+		return fmt.Errorf("撤销其他会话: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交修改密码: %w", err)
+	}
+	return nil
+}
+
 // Resolve 用原始令牌换取会话信息。过期或已撤销返回 nil。
 func (s *Service) Resolve(ctx context.Context, rawToken string) (*Session, error) {
 	if rawToken == "" {

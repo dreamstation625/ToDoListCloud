@@ -122,6 +122,21 @@ await ev(`(() => {
 const loggedIn = await until(`location.pathname !== '/login'`, 15000)
 ok('登录成功', loggedIn)
 
+/* 登录失败时立刻退出。
+   不退出的话，后面每条断言都在一个未登录的页面上跑：.center 不存在、
+   .row 不存在，第一处 getBoundingClientRect 就抛 TypeError，栈里
+   只有一行匿名的 evaluate，看起来像「脚本坏了」而不是「密码不对」。
+   这个脚本会打到别人刚改过密码的实例上，登录失败是常见情况，
+   该说清楚。 */
+if (!loggedIn) {
+  console.log('\n登录失败，后续断言无法进行。')
+  console.log('提示：这个脚本用 owner / TestPassw0rd!，如果你的实例改过密码，')
+  console.log('      请换一个干净实例，或先把密码改回去。')
+  ws.close()
+  chrome.kill()
+  process.exit(1)
+}
+
 /* ----------------------------------------------------------- 造 3 条任务 */
 /* 两条不同状态的任务，验菜单在不同状态下的项目集合。
    走页面自己的 fetch（cookie 已就绪），CSRF 从 tdc_csrf 取。

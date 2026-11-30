@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -218,6 +220,66 @@ func (s *Server) handlePatchPreferences(w http.ResponseWriter, r *http.Request) 
 		"overdueLimit": overdueLimit,
 		"version":      version + 1,
 	})
+}
+
+// handleChangePassword 处理 POST /api/v1/me/password。
+//
+// 用 POST 而不是 PATCH /api/v1/me：改密码不是「把 me 的某个字段改成新值」，
+// 它是一次带条件（必须知道旧密码）的凭证轮换，并且有副作用（撤销其他会话）。
+// 挂在 /me/password 这个动作型子资源上，语义比 PATCH /me 清楚得多；
+// 也不会让 PATCH /me 的字段集合里混进一个「写进去就再也读不出来」的密码。
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	sess := sessionFrom(r.Context())
+
+	var body struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		apierr.Write(w, err)
+		return
+	}
+
+	// 两个字段都必填。分开报字段级错误，前端才能把红字标在具体那一格上。
+	fields := map[string]string{}
+	if body.CurrentPassword == "" {
+		fields["currentPassword"] = "必填"
+	}
+	if body.NewPassword == "" {
+		fields["newPassword"] = "必填"
+	}
+	if len(fields) > 0 {
+		apierr.Write(w, apierr.New(apierr.InvalidArgument, "请填写完整").
+			WithFields(fields))
+		return
+	}
+
+	err := s.auth.ChangePassword(r.Context(), sess.UserID, sess.ID,
+		body.CurrentPassword, body.NewPassword)
+	switch {
+	case errors.Is(err, auth.ErrPasswordTooShort):
+		apierr.Write(w, apierr.New(apierr.PasswordTooShort,
+			fmt.Sprintf("新密码至少 %d 位", auth.MinPasswordLen)).
+			WithFields(map[string]string{
+				"newPassword": fmt.Sprintf("至少 %d 位", auth.MinPasswordLen),
+			}))
+		return
+	case errors.Is(err, auth.ErrPasswordMismatch):
+		apierr.Write(w, apierr.New(apierr.PasswordMismatch, "当前密码不正确").
+			WithFields(map[string]string{"currentPassword": "不正确"}))
+		return
+	case errors.Is(err, auth.ErrPasswordReused):
+		apierr.Write(w, apierr.New(apierr.PasswordReused, "新密码不能与当前密码相同").
+			WithFields(map[string]string{"newPassword": "不能与当前密码相同"}))
+		return
+	case err != nil:
+		apierr.Write(w, apierr.Wrap(apierr.InternalUnexpected, "修改密码失败", err))
+		return
+	}
+
+	// 204 而不是把用户信息回吐一遍：改密码不改任何用户可见字段，
+	// 回一个空体让前端明确知道「没有别的要同步的」。
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // decodeJSON 统一解析请求体，限制大小并拒绝未知字段。

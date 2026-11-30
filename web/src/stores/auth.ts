@@ -69,7 +69,21 @@ export const useAuthStore = defineStore('auth', () => {
     applyTheme(updated.theme)
   }
 
-  return { user, loading, resolved, fetchMe, login, logout, updatePreferences }
+  /**
+   * 改密码。
+   *
+   * 成功后**不需要**重新登录：服务端会保留当前会话、只撤销其他设备的。
+   * 所以这里不动 user.value，也不碰 Cookie —— 前端什么都不用做，
+   * 这是有意为之（改完密码被踢下线是最让人怀疑「改失败了」的体验）。
+   *
+   * 失败时抛 ApiError，`fields` 里带 currentPassword / newPassword，
+   * 由调用方把错误标到对应的输入框上。
+   */
+  async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await api.post('/api/v1/me/password', { currentPassword, newPassword })
+  }
+
+  return { user, loading, resolved, fetchMe, login, logout, updatePreferences, changePassword }
 })
 
 /** 把主题偏好落到 <html data-theme>。system 时跟随系统。 */

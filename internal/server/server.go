@@ -293,6 +293,9 @@ func (s *Server) Routes() http.Handler {
 	// 需要登录的端点。
 	mux.HandleFunc("GET /api/v1/me", s.requireAuth(s.handleMe))
 	mux.HandleFunc("PATCH /api/v1/preferences", s.requireAuth(s.handlePatchPreferences))
+	// 改密码。走 POST 是因为它带条件（旧密码）且有副作用（撤销其他会话），
+	// 不是「把某个字段改成新值」，见 handleChangePassword 里的说明。
+	mux.HandleFunc("POST /api/v1/me/password", s.requireAuth(s.handleChangePassword))
 
 	// 项目树。
 	mux.HandleFunc("GET /api/v1/projects", s.requireAuth(s.handleListProjects))

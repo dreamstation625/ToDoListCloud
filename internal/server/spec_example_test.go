@@ -50,6 +50,38 @@ type jsonExample struct {
 	Body string
 }
 
+// exampleUnsatisfiable 列出「静态示例注定满足不了、但字段名是对的」错误码。
+//
+// 回放示例的判据原本是「不许出现 400/422」，理由是字段名写错必然在解码
+// 那一步返回 400。大多数接口都成立，但有一类例外：**业务规则依赖运行时
+// 状态，而文档里的示例是静态文本**。
+//
+// 改密码就是典型：示例里的 currentPassword 不可能等于实例里真实密码，
+// 服务端于是返回 400 account.password_mismatch。这不是文档错了，是这类
+// 接口的示例本来就只能示意。
+//
+// 放行它们不等于放松检查——这两个码只有在**解码成功之后**才可能产生
+// （handleChangePassword 先 decodeJSON 再调业务），所以「拿到它」本身
+// 就证明了字段名与实现一致，比原来只看状态码还更准。
+//
+// 字段名一旦写错，返回的会是 request.invalid_argument（DisallowUnknownFields），
+// 不在此列，照样红。
+var exampleUnsatisfiable = map[string]bool{
+	"account.password_mismatch": true,
+	"account.password_reused":   true,
+}
+
+// apiErrCode 从错误响应体里取出 code，取不到返回空串。
+func apiErrCode(raw string) string {
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		return ""
+	}
+	return body.Code
+}
+
 // TestSpecExamplesAreAccepted 把规范里每个请求体示例发给运行中的实例，
 // 断言不会因为字段不认识或取值非法被拒。
 func TestSpecExamplesAreAccepted(t *testing.T) {
@@ -86,6 +118,12 @@ func TestSpecExamplesAreAccepted(t *testing.T) {
 		resp, raw := ls.doRaw(t, ex.Method, path, ex.Body)
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			// 见 exampleUnsatisfiable：静态示例满足不了的业务规则放行，
+			// 其余一律算文档与实现不一致。
+			if exampleUnsatisfiable[apiErrCode(raw)] {
+				accepted++
+				continue
+			}
 			t.Errorf("%s %s（规范第 %d 行）的示例被拒：%d\n示例：%s\n响应：%s",
 				ex.Method, ex.Path, ex.Line, resp.StatusCode, ex.Body, raw)
 		default:

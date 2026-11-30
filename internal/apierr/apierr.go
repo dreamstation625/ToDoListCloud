@@ -25,6 +25,17 @@ const (
 	CSRFFailed         Code = "request.csrf_failed"
 	InternalUnexpected Code = "internal.unexpected"
 
+	// 账号安全
+	//
+	// PasswordTooShort 与 PasswordReused 是 400：用户改一下就能过。
+	// PasswordMismatch 单独一个码而不是复用 Unauthorized：401 会被前端
+	// 当成「会话失效」直接踢回登录页，而这里只是「当前密码填错了」，
+	// 用户还站在设置页上，不该被赶走。
+	PasswordTooShort  Code = "account.password_too_short"
+	PasswordMismatch  Code = "account.password_mismatch"
+	PasswordReused    Code = "account.password_reused"
+	PasswordUnchanged Code = "account.password_unchanged"
+
 	// 项目
 	ProjectNotFound     Code = "project.not_found"
 	ProjectCycle        Code = "project.cycle"
@@ -153,7 +164,12 @@ func statusFor(code Code) int {
 		ChannelCredentialsMissing,
 		// 工时填了 0 分钟、负数、超过一天，或日期是 2026-02-30
 		// 这种「格式对但不存在」的值——都是请求本身的问题。
-		WorklogInvalidMinutes, WorklogInvalidDate:
+		WorklogInvalidMinutes, WorklogInvalidDate,
+		// 改密码：长度不够、当前密码不对、新密码没变，都是「表单里
+		// 这几格填得不对」，用户改一下就能过，属于 400。
+		// 尤其是 PasswordMismatch 不能用 401——那会被前端当成
+		// 会话失效，把人直接踢回登录页。
+		PasswordTooShort, PasswordMismatch, PasswordReused, PasswordUnchanged:
 		return http.StatusBadRequest
 	case Unauthorized:
 		return http.StatusUnauthorized
