@@ -5,9 +5,10 @@
  * 布局用三栏是因为「移动任务到别的项目」是核心操作，
  * 把项目树和列表放在同一屏里就不必来回跳页面。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
+import DetailLayoutToggle from '@/components/DetailLayoutToggle.vue'
 import ProjectTree from '@/components/ProjectTree.vue'
 import QuickAdd from '@/components/QuickAdd.vue'
 import SavedViewList from '@/components/SavedViewList.vue'
@@ -15,6 +16,7 @@ import TaskDetail from '@/components/TaskDetail.vue'
 import TaskFilters from '@/components/TaskFilters.vue'
 import TaskRow from '@/components/TaskRow.vue'
 import { api } from '@/lib/api'
+import { useDetailLayout } from '@/lib/detailLayout'
 import type { Task, TaskStatus, ViewFilter } from '@/lib/types'
 import { useViewsStore } from '@/stores/views'
 import { useWorkbenchStore } from '@/stores/workbench'
@@ -25,6 +27,21 @@ const route = useRoute()
 const router = useRouter()
 
 const selected = ref<Task | null>(null)
+
+/* 详情呈现方式：右侧固定栏 / 浮层。偏好存在本机，见 lib/detailLayout.ts */
+const { layout: detailLayout, toggle: toggleDetailLayout } = useDetailLayout()
+
+/*
+ * 详情此刻是否真的占着栅格里的第三列。
+ *
+ * 两种情况都不占：浮层模式下它被 Teleport 搬到了 body，或者压根没选中
+ * 任务。用它去换栅格列数，而不是靠 `:empty` / `:has` 之类的 DOM 探测——
+ * `<Teleport>` 会在原地留下一个注释节点，`.detail-slot` 是「空元素」但
+ * 不是 `:empty`，那条选择器永远不匹配，结果是第三列空着 420px、
+ * 中间列表被无故压窄（实测 gridTemplateColumns 仍是 184/456/420）。
+ */
+const detailInGrid = computed(() => Boolean(selected.value) && detailLayout.value === 'side')
+
 const activeViewID = ref('')
 const savingView = ref(false)
 const savingViewBusy = ref(false)
@@ -142,6 +159,49 @@ function onDeleted(id: string) {
   if (selected.value?.id === id) selected.value = null
 }
 
+/** 浮层模式下 Esc 关闭。右侧栏模式不接管 Esc——那一栏本来就在视线里。 */
+function onModalKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') selected.value = null
+}
+
+/*
+ * 浮层打开时给 body 加个类，用来锁背景滚动。
+ *
+ * 直接给 document.body 加内联 style.overflow 也能做到，但详情浮层可能
+ * 由「删除任务」「切换任务」等多种路径关闭，散落的手动还原很容易漏一处，
+ * 漏了就是整页从此不能滚——所以用一个 watch 单点管理进出。
+ *
+ * 只在浮层模式且确有选中项时才锁：右侧栏模式下列表必须能继续滚。
+ */
+watch([selected, detailLayout], ([sel, layout]) => {
+  const lock = Boolean(sel) && layout === 'modal'
+  document.body.classList.toggle('detail-modal-open', lock)
+})
+
+onBeforeUnmount(() => {
+  // 离开工作台时浮层随之消失，body 上的锁必须一并摘掉，
+  // 否则跳到别的页面会滚不动。
+  document.body.classList.remove('detail-modal-open')
+})
+
+/* 键盘监听只在浮层模式下挂。挂一次销毁一次的写法比常驻监听更干净：
+   常驻监听得靠「当前是不是浮层」再判一次，判断漏了就会在右侧栏模式
+   下被 Esc 关掉详情。 */
+watch(
+  [selected, detailLayout],
+  ([sel, layout], [prev, prevLayout]) => {
+    const was = Boolean(prev) && prevLayout === 'modal'
+    const now = Boolean(sel) && layout === 'modal'
+    if (was === now) return
+    if (now) window.addEventListener('keydown', onModalKey)
+    else window.removeEventListener('keydown', onModalKey)
+  },
+)
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onModalKey)
+})
+
 /**
  * 工时变动后刷新统计。
  *
@@ -210,7 +270,7 @@ const hasActiveFilter = computed(() => {
 
 <template>
   <AppShell>
-    <div class="work">
+    <div class="work" :class="{ 'has-detail': detailInGrid }">
       <!-- 左栏：项目树 + 保存视图 -->
       <aside class="left" :class="{ open: treeOpen }">
         <!--
@@ -264,8 +324,29 @@ const hasActiveFilter = computed(() => {
       <!-- 中栏：任务列表 -->
       <main class="center">
         <header class="head">
-          <p class="eyebrow head-eyebrow">{{ wb.filter.projectId ? '项目' : '工作台' }}</p>
-          <h1>{{ headingTitle }}</h1>
+          <div class="head-text">
+            <p class="eyebrow head-eyebrow">{{ wb.filter.projectId ? '项目' : '工作台' }}</p>
+            <h1>{{ headingTitle }}</h1>
+          </div>
+
+          <!--
+            呈现方式的切换。
+
+            放在标题行右侧而不是设置页里：这个选择和「现在要看多少条任务」
+            直接相关，用户是在列表和详情争夺宽度的那一刻想要切一下，
+            跑去设置页会打断手上正在做的事。
+
+            浮层模式下**不渲染**这一个：遮罩盖着它，点不到；而半透明遮罩
+            会把它透出来，看着像两个都能用的按钮。那时同一个切换入口在
+            面板自己的头部里（见下面的插槽）——任何时刻都切得回来，但同一
+            时刻只有一个。
+          -->
+          <DetailLayoutToggle
+            v-if="detailLayout === 'side'"
+            class="head-toggle"
+            :layout="detailLayout"
+            @toggle="toggleDetailLayout"
+          />
         </header>
 
         <QuickAdd :project-id="wb.filter.projectId" @created="onCreated" />
@@ -344,15 +425,56 @@ const hasActiveFilter = computed(() => {
         </button>
       </main>
 
-      <!-- 右栏：详情 -->
-      <TaskDetail
-        v-if="selected"
-        :task="selected"
-        @close="selected = null"
-        @updated="onUpdated"
-        @deleted="onDeleted"
-        @worklog-changed="onWorkLogChanged"
-      />
+      <!--
+        详情：右侧固定栏，或者浮在页面之上的窗口。
+
+        两种呈现共用同一个 <TaskDetail>，靠 <Teleport> 的 disabled 开关
+        搬家，**不重建组件**。这一点很关键：容器一变就重新挂载，Vditor
+        要重新拉 lute.min.js、重新初始化，用户正在写还没保存的正文会整块
+        丢掉，而「觉得列表太挤，切个浮层」是个随手动作，不该有数据代价。
+
+        Teleport 到 body 而不是原地 absolute 定位：浮层要盖住 AppShell 的
+        侧边导航和顶栏，留在 .work 里就得跟每一层的 z-index 和
+        transform/overflow 打架——祖先元素一旦有 overflow: hidden 或
+        transform，fixed 会退化成相对它定位。
+      -->
+      <Teleport to="body" :disabled="detailLayout !== 'modal'">
+        <div
+          v-if="selected"
+          class="detail-slot"
+          :class="detailLayout"
+          :role="detailLayout === 'modal' ? 'dialog' : undefined"
+          :aria-modal="detailLayout === 'modal' ? 'true' : undefined"
+          :aria-label="detailLayout === 'modal' ? '任务详情' : undefined"
+          :tabindex="detailLayout === 'modal' ? -1 : undefined"
+          ref="detailEl"
+        >
+          <!--
+            遮罩用 @click.self 而不是 @click：点面板内部冒泡上来的事件
+            不该关窗，而 @click.self 只在点中遮罩本身时触发，是这件事
+            最短的写法。
+          -->
+          <div v-if="detailLayout === 'modal'" class="detail-scrim" @click="selected = null" />
+
+          <TaskDetail
+            :task="selected"
+            :floating="detailLayout === 'modal'"
+            @close="selected = null"
+            @updated="onUpdated"
+            @deleted="onDeleted"
+            @worklog-changed="onWorkLogChanged"
+          >
+            <!--
+              浮层里必须再给一次切换入口：遮罩盖住了列表标题行上的那个
+              按钮（那里在浮层模式下干脆不渲染），没有这一处，用户进了
+              浮层就切不回侧栏。
+            -->
+            <template v-if="detailLayout === 'modal'" #head-actions>
+              <DetailLayoutToggle :layout="detailLayout" @toggle="toggleDetailLayout" />
+            </template>
+          </TaskDetail>
+        </div>
+      </Teleport>
     </div>
   </AppShell>
 </template>
@@ -361,20 +483,31 @@ const hasActiveFilter = computed(() => {
 .work {
   display: grid;
   /*
-   * 详情栏 420px。
+   * 默认两栏：详情没选中、或者详情以浮层呈现时，第三列根本不该存在。
    *
-   * 原因很具体：正文编辑器（Vditor）在 320px 减去两侧 padding 后只剩
-   * 约 240px 可用宽度，工具栏被挤成两行，所见表里表格完全看不见，
-   * 源码/预览分屏两边各约 120px——那个宽度下分屏没有意义。
-   * 详情是这个应用最重的编辑动作，宁可让中间的列表窄一点。
+   * 详情栏 420px 只在 .work.has-detail 时加上，理由记在那条规则里。
    */
-  grid-template-columns: 184px minmax(0, 1fr) 420px;
+  grid-template-columns: 184px minmax(0, 1fr);
   gap: var(--sp-5);
   align-items: start;
 }
 
-.work:has(> .center:last-child) {
-  grid-template-columns: 184px minmax(0, 1fr);
+/*
+ * 详情作为第三列出现时，给它 420px。
+ *
+ * 为什么是 420：正文编辑器（Vditor）在 320px 减去两侧 padding 后只剩
+ * 约 240px 可用宽度，工具栏被挤成两行，所见表里表格完全看不见，
+ * 源码/预览分屏两边各约 120px——那个宽度下分屏没有意义。详情是这个
+ * 应用最重的编辑动作，宁可让中间的列表窄一点。
+ *
+ * 为什么用状态类而不是 `:has(> .detail-slot)` 或 `:empty`：
+ * `<Teleport>` 会在地里留一个注释节点，浮层模式下 .detail-slot 虽然
+ * 没有可见内容，却既不是 `:empty` 也不曾被「移除」——两条 DOM 探测都
+ * 判不准。列数由「有没有详情在栅格里」这个业务事实决定，就由状态直接
+ * 告诉它（见 script 里的 detailInGrid），别让 CSS 去猜 DOM 的形状。
+ */
+.work.has-detail {
+  grid-template-columns: 184px minmax(0, 1fr) 420px;
 }
 
 /* 左栏与列表之间画一条发丝线。
@@ -439,7 +572,17 @@ const hasActiveFilter = computed(() => {
 }
 
 .head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
   margin-bottom: var(--sp-4);
+}
+
+/* 按钮本身的样式在 DetailLayoutToggle.vue 里，这里只管它和标题的
+   垂直对齐：标题 28px 高，按钮 24px 高，往上错 2px 才齐平。 */
+.head-toggle {
+  margin-top: 2px;
 }
 
 h1 {
@@ -598,21 +741,100 @@ h1 {
   font-size: var(--fs-xs);
 }
 
+/* ------------------------- 详情的两种呈现 ------------------------- */
+
+/*
+ * .detail-slot 只是「详情放哪儿」的容器，自身不画任何东西；
+ * 视觉（边框、圆角、阴影）由 TaskDetail 的 .panel 负责。
+ */
+
+/* 侧栏模式：作为 .work 的第三列参与栅格。sticky 让它在列表滚动时
+   停在视口里，否则滚到第 20 条任务时右边就是一整片空白。 */
+.detail-slot.side {
+  position: sticky;
+  top: var(--sp-6);
+  min-width: 0;
+}
+
+/*
+ * 浮层模式：全屏容器 + 居中卡片。
+ *
+ * 用 flex 居中而不是 translate(-50%, -50%)：面板高度是
+ * calc(100vh - var(--sp-12))，absolute 居中在内容超高时会把顶栏切掉，
+ * 而 flex 的 align-items: center 配 max-height 会自己收住。
+ */
+.detail-slot.modal {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-5);
+  animation: fade-in var(--dur) var(--ease-out) both;
+}
+
+/*
+ * 遮罩单独一层，而不是给容器整个加半透明底。
+ *
+ * 分开的好处是容器仍然吃得到点击（面板要能滚动、要能选中文字），
+ * 遮罩只负责「点空白处关闭」这一件事。z-index 也不用调：遮罩是
+ * 容器里的第一个子元素，面板是第二个，自然在上面。
+ */
+.detail-scrim {
+  position: absolute;
+  inset: 0;
+  background: hsl(220 20% 8% / 46%);
+}
+
+/* 浮层里的面板要给出明确边界：背景是列表内容，没有边框就分不清
+   面板边缘在哪。宽度上限 620px——再宽正文行长超过 100 字符，读起来
+   眼睛要往回换行。 */
+.detail-slot.modal > :deep(.panel) {
+  position: relative;
+  width: min(620px, 100%);
+  box-shadow: var(--shadow-lg);
+  animation: scale-in var(--dur) var(--ease-out) both;
+}
+
+/*
+ * 浮层打开时锁背景滚动的那条规则写在 styles.css（`.detail-modal-open`），
+ * 因为 scoped 样式够不到 body。这里不重复实现。
+ */
+
+/* 窄屏时浮层改满屏：居中卡片在 13 寸屏上只剩 500px 宽，正文和工具栏
+   两头挤，不如让出整屏专心写这一条。 */
+@media (max-width: 860px) {
+  .detail-slot.modal {
+    padding: 0;
+  }
+
+  .detail-slot.modal > :deep(.panel) {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+  }
+}
+
 @media (max-width: 1240px) {
   .work,
-  .work:has(> .center:last-child) {
+  .work.has-detail {
     grid-template-columns: 164px minmax(0, 1fr);
   }
 
-  /* 窄屏时详情挤掉列表会更难用，改成浮在上层由用户主动关闭。 */
-  .work > :last-child:not(.center) {
+  /* 窄屏时详情无论选的哪种模式都让位给内容：右侧栏在这个宽度下
+     会把中间列表压到 400px 以内，标题折成两三行。改成浮层由用户
+     主动关闭。这条规则给的是「贴边全高」的样子，和浮层的居中卡片
+     是两套外观，所以只作用于 .side。 */
+  .detail-slot.side {
     position: fixed;
     z-index: 30;
     top: 0;
     right: 0;
     bottom: 0;
     width: min(400px, 92vw);
-    max-height: none;
     box-shadow: var(--shadow-lg);
     animation: slide-in var(--dur) var(--ease-out) both;
   }
@@ -632,7 +854,7 @@ h1 {
 
 @media (max-width: 860px) {
   .work,
-  .work:has(> .center:last-child) {
+  .work.has-detail {
     grid-template-columns: minmax(0, 1fr);
   }
 

@@ -27,6 +27,13 @@ const H = Number(arg('height', '1000'))
 const THEME = arg('theme', '')
 /** --probe=<js 表达式>：在各页面截完后执行一次，打印结果。用于查计算样式。 */
 const PROBE = arg('probe', '')
+/**
+ * --detail=modal：把任务详情的呈现方式切成浮层再截详情图。
+ *
+ * 这个偏好存在 localStorage（见 web/src/lib/detailLayout.ts），所以可以
+ * 在导航前直接写入；页面加载时 detailLayout.ts 的初始化就会读到它。
+ */
+const DETAIL = arg('detail', '')
 const USER = arg('user', 'owner')
 const PASS = arg('pass', 'DevPassw0rd!')
 
@@ -176,6 +183,12 @@ for (const [name, path] of pages) {
 
 /* 详情面板：点第一条任务行，等编辑器起来再截。
    这一步单独做，因为详情面板只有选中任务后才存在。 */
+if (DETAIL === 'modal' || DETAIL === 'side') {
+  /* localStorage 是**同源**的，必须先在这个源下写过一次才能生效。
+     现在停在 /tasks，正好满足。写完要重新导航一次让模块重新初始化。 */
+  await evalJs(`localStorage.setItem('tdc.detailLayout', ${JSON.stringify(DETAIL)})`)
+  console.log('  详情呈现方式 =', DETAIL)
+}
 await nav(`${BASE}/tasks`)
 await sleep(1000)
 const opened = await evalJs(`(() => {
@@ -188,6 +201,25 @@ if (opened === 'clicked') {
   // Vditor 要加载 lute 渲染器，给它足够时间，否则截到的是空容器
   await sleep(2600)
   await shot('task-detail')
+  // 顺手把关键布局量出来，截图看不出的东西（谁在 flex 居中、宽度多少）
+  // 只能靠这些数字判断，光看图容易把「贴边」看成「居中」。
+  const geo = await evalJs(`(() => {
+    const slot = document.querySelector('.detail-slot')
+    if (!slot) return 'no-slot'
+    const panel = slot.querySelector('.panel')
+    const r = panel?.getBoundingClientRect()
+    return JSON.stringify({
+      mode: slot.className,
+      role: slot.getAttribute('role'),
+      ariaModal: slot.getAttribute('aria-modal'),
+      panel: r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null,
+      bodyLocked: document.body.classList.contains('detail-modal-open'),
+      scrim: !!slot.querySelector('.detail-scrim'),
+      workCols: getComputedStyle(document.querySelector('.work')).gridTemplateColumns,
+      toggleText: document.querySelector('.layout-toggle')?.textContent?.trim(),
+    })
+  })()`)
+  console.log('  详情几何：', geo)
 } else {
   console.log('  跳过详情截图：', opened)
 }

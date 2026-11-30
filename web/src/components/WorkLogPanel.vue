@@ -242,7 +242,7 @@ const byDate = computed(() => {
               <span class="unit">分</span>
             </div>
           </div>
-          <input v-model="editNote" class="input wl-note" placeholder="备注（可选）" maxlength="500" />
+          <input v-model="editNote" class="input wl-note" placeholder="说明（可选）" maxlength="500" />
           <div class="wl-actions">
             <button class="mini" type="button" :disabled="busy" @click="saveEdit(w)">保存</button>
             <button class="mini" type="button" :disabled="busy" @click="editing = ''">取消</button>

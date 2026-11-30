@@ -34,6 +34,14 @@ import { useWorkbenchStore } from '@/stores/workbench'
 
 const props = defineProps<{
   task: Task
+  /**
+   * 是否以浮层形态呈现。默认 false（右侧固定栏）。
+   *
+   * 只影响外观与交互（整高、无圆角、头部可拖动），不改数据和保存路径——
+   * 两种形态共用同一套编辑逻辑，否则「切个显示方式」就变成两条要分别
+   * 维护的代码路径。
+   */
+  floating?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -123,6 +131,102 @@ watch(
   },
   { immediate: true },
 )
+
+/*
+ * ---- 浮层拖动 ----
+ *
+ * 浮层默认垂直居中，但「居中」只对某一种尺寸的任务合适。写长正文时
+ * 用户往往想把面板往上拖、露出下面的列表；只想快速扫一眼时又想让它
+ * 小一点靠边。给头部加个自由拖动是这两件事里最省事的解法。
+ *
+ * 位置用 offset（相对居中位），不是绝对坐标：窗口大小变了、或者从
+ * 侧栏切到浮层时，居中位会变，绝对坐标会把面板甩到屏幕外，offset
+ * 则天然跟着走。
+ *
+ * 这里刻意不做边界吸附——拖出屏幕还能拖回来，比「硬拦在边缘」
+ * 更不容易让人以为界面卡住了。
+ */
+const dragOffset = ref({ x: 0, y: 0 })
+const dragging = ref(false)
+
+/** 按下时的起点。用单独的 ref 而不是在 move 里累加，避免丢帧导致漂移。 */
+let dragStart = { x: 0, y: 0, ox: 0, oy: 0 }
+
+function onDragStart(e: PointerEvent) {
+  // 在输入框、按钮上按下时不拖——那些地方的指针动作有各自含义。
+  const t = e.target as HTMLElement | null
+  if (t?.closest('input, button, textarea, a')) return
+  // 只认主键。右键和中键拖窗口不是这个应用的手势。
+  if (e.button !== 0) return
+
+  dragStart = { x: e.clientX, y: e.clientY, ox: dragOffset.value.x, oy: dragOffset.value.y }
+  dragging.value = true
+
+  /*
+   * setPointerCapture 让后续的 move/up 都落在头部这个元素上。
+   * 不这么做的话，鼠标移出头部（拖到编辑器上）就收不到 move，
+   * 面板会停在原地不动——用户会以为拖动坏了。
+   */
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+}
+
+function onDragMove(e: PointerEvent) {
+  if (!dragging.value) return
+  dragOffset.value = {
+    x: dragStart.ox + (e.clientX - dragStart.x),
+    y: dragStart.oy + (e.clientY - dragStart.y),
+  }
+}
+
+function onDragEnd(e: PointerEvent) {
+  if (!dragging.value) return
+  dragging.value = false
+  const el = e.currentTarget as HTMLElement | null
+  // releasePointerCapture 在指针已被释放时会抛，包一层：
+  // 这不是错误，只是指针已经不在这个元素上了。
+  try {
+    el?.releasePointerCapture(e.pointerId)
+  } catch {
+    /* 指针早已释放，无需处理 */
+  }
+}
+
+/** 双击头部复位到居中。拖歪了找不到原来的位置时用这个。 */
+function resetDrag() {
+  dragOffset.value = { x: 0, y: 0 }
+}
+
+/*
+ * 位置用**独立的 translate 属性**，不是 transform。
+ *
+ * 这不是风格选择，是必须的：外层 .detail-slot.modal 给面板挂了一个
+ * `animation: scale-in ... both`，而 fill-mode: both 会让动画在结束后
+ * 继续把 `transform: none` 钉在元素上——CSS 动画的优先级高于内联样式，
+ * 写 style="transform: translate(80px,80px)" 会被它完整覆盖掉。
+ * 实测现象是：拖动的类名正常加上、pointermove 也算出了偏移，
+ * 但 getComputedStyle 永远是 matrix(1,0,0,1,0,0)，面板纹丝不动。
+ *
+ * translate 是独立属性，和 transform 各自生效、自动叠加，
+ * 动画继续管它的缩放，拖动管它的位移，互不干扰。
+ */
+const dragStyle = computed(() =>
+  dragging.value || dragOffset.value.x || dragOffset.value.y
+    ? { translate: `${dragOffset.value.x}px ${dragOffset.value.y}px` }
+    : undefined,
+)
+
+/*
+ * 换任务或换呈现方式时把位置复位。
+ *
+ * 必须放在 dragOffset 声明**之后**：上面那个 task.id 的 watch 带
+ * immediate，回调是同步跑的，此时若引用还没初始化的 ref 会直接
+ * `Cannot access before initialization` —— 这个文件里已经因为同样的
+ * 顺序问题踩过一次（见上面 loadNudge 的注释），不再踩第二次。
+ */
+watch([() => props.task.id, () => props.floating], () => {
+  dragOffset.value = { x: 0, y: 0 }
+  dragging.value = false
+})
 
 async function patchNudge(patch: { enabled?: boolean; local?: string }) {
   if (nudgeBusy.value) return
@@ -270,8 +374,23 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
 </script>
 
 <template>
-  <aside class="panel" aria-label="任务详情">
-    <header class="panel-head">
+  <aside class="panel" :class="{ floating: props.floating, dragging }" :style="dragStyle" aria-label="任务详情">
+    <!--
+      头部整体是拖动手柄（仅浮层模式下生效，样式里控制 cursor）。
+
+      为什么手柄是头部而不是一条专门的标题栏：浮层里没有第二个地方
+      适合放手柄——把「状态 + 标题」上面再加一条 28px 的拖拽条，
+      等于用 28px 换一个 28px 的功能，净亏。头部本来就是「这条任务
+      是什么」的区域，拖动它最符合直觉。
+    -->
+    <header
+      class="panel-head"
+      @pointerdown="props.floating && onDragStart($event)"
+      @pointermove="props.floating && onDragMove($event)"
+      @pointerup="props.floating && onDragEnd($event)"
+      @pointercancel="props.floating && onDragEnd($event)"
+      @dblclick="props.floating && resetDrag()"
+    >
       <!--
         标题放在钉住的头部里，而不是跟着正文一起滚。
 
@@ -284,11 +403,24 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
         <span class="status" :class="{ 'is-done': done, 'is-canceled': canceled }">
           <span class="status-dot" aria-hidden="true" />{{ statusLabel }}
         </span>
-        <button class="close" type="button" title="关闭" aria-label="关闭" @click="emit('close')">
-          <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
-            <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" />
-          </svg>
-        </button>
+
+        <div class="head-acts">
+          <!--
+            呈现方式的切换入口。
+
+            浮层打开时遮罩盖住了页面其它部分，列表标题行上那个按钮点不到，
+            没有这一处就等于「进来出不去」。用插槽而不是在这里直接引用
+            切换组件：面板只管「头部右侧还能放什么」，具体放什么由调用方
+            决定——侧栏模式下不需要在这里再重复一个同样的按钮。
+          -->
+          <slot name="head-actions" />
+
+          <button class="close" type="button" title="关闭" aria-label="关闭" @click="emit('close')">
+            <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+              <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <!-- 标题不用带 label 的表单字段：它是这条任务本身，
@@ -311,13 +443,13 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
 
       <!--
         正文与附件同属「内容」，收进一个分组。
-        原先它们是两个平级的 .field，备注的编辑器背后一个浅底、附件里又
+        原先它们是两个平级的 .field，描述区的编辑器背后一个浅底、附件里又
         一个浅底虚线框，同一屏出现三层不同的底色，读的时候分不清哪层是
         容器、哪层是内容。合成一组的代价只是少了两个标题之间的 16px。
       -->
       <div class="block">
         <div class="field">
-          <label class="field-label">备注</label>
+          <label class="field-label">描述</label>
           <MarkdownEditor
             v-model="body"
             :task-id="props.task.id"
@@ -523,6 +655,37 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
   overflow: hidden;
 }
 
+/*
+ * 浮层形态。
+ *
+ * 与右侧栏的差别只有三条：更强一档的阴影（它压在内容上，靠阴影分层
+ * 而不是靠边框）、头部可拖动、以及拖动时的光标。尺寸交给外层容器
+ * （.detail-slot.modal 里的 flex 居中 + width 上限）——面板自己再设
+ * 一次 width/height 会和那层打架，「两个地方都在管宽度」是这类布局
+ * 最容易出 bug 的来源。其余全部共用：两种形态是同一套编辑逻辑的
+ * 两种皮，不是为了浮层再写一遍表单。
+ */
+.panel.floating {
+  box-shadow: var(--shadow-lg);
+}
+
+/* 只有浮层才提示「这里能拖」。侧栏是钉住的，给个 move 光标会误导师 */
+.panel.floating .panel-head {
+  cursor: grab;
+  /* 拖动时别把标题选中了——整片文字被拉蓝是最常见的拖动实现瑕疵 */
+  user-select: none;
+}
+
+.panel.floating.dragging .panel-head {
+  cursor: grabbing;
+}
+
+.panel.floating .title-input {
+  /* 标题输入框自己还能选，不然复制不了任务名 */
+  user-select: text;
+  cursor: text;
+}
+
 /* -------------------------------- 头部 -------------------------------- */
 
 .panel-head {
@@ -539,6 +702,12 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
+}
+
+.head-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .status {
