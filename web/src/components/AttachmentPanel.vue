@@ -188,7 +188,7 @@ function togglePreview(a: Attachment) {
     >
       <p v-if="!hasItems" class="drop-hint">
         <template v-if="readonly">没有附件</template>
-        <template v-else>拖文件到这里，或点「添加文件」。截图可以直接粘到正文。</template>
+        <template v-else>拖放文件，或点上方「添加文件」</template>
       </p>
 
       <ul v-else class="list">

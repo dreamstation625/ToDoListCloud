@@ -106,6 +106,11 @@ function toggle() {
         </span>
       </span>
 
+      <!--
+        元信息与标题同属 .body 内部，靠 flex 排成左右两列。
+        必须放在 .body 里面：容器查询改的是 .body 的 flex-direction，
+        放到外面就回落不了，窄容器下标题会被右侧元信息挤成省略号。
+      -->
       <span v-if="projectName || due || task.estimateMinutes" class="meta">
         <span v-if="projectName" class="meta-item">
           <svg class="meta-icon" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
@@ -150,9 +155,9 @@ function toggle() {
 .row {
   position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 11px;
-  padding: 9px 10px 9px 9px;
+  padding: 0 10px 0 9px;
   border-radius: var(--radius-sm);
   transition:
     background-color var(--dur-fast) var(--ease),
@@ -206,7 +211,6 @@ function toggle() {
   justify-content: center;
   width: 18px;
   height: 18px;
-  margin-top: 2.5px;
   padding: 0;
   background: transparent;
   border: 1.5px solid var(--border-strong);
@@ -245,20 +249,24 @@ function toggle() {
 .body {
   display: flex;
   flex: 1;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
-  padding: 0;
+  padding: 9px 0;
   background: transparent;
   border: none;
   text-align: left;
 }
 
+/* 标题占满剩余空间，元信息被推到右端。
+   flex:1 而不是固定宽度：这样长标题能自然用到右边空着的空间，
+   短标题也不会让右侧信息浮在中间。 */
 .title-line {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .title {
@@ -342,18 +350,27 @@ function toggle() {
 
 .meta {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
   align-items: center;
   gap: 12px;
   color: var(--text-faint);
   font-size: var(--fs-xs);
   line-height: 1.5;
+  white-space: nowrap;
 }
 
 .meta-item {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* 项目名限宽：项目名可以很长（用户随便起的），不限的话它会挤掉日期，
+   而日期才是这一行里更重要的信息。 */
+.meta-item:first-child {
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .meta-icon {
@@ -418,7 +435,7 @@ function toggle() {
 @media (max-width: 640px) {
   .row {
     gap: 10px;
-    padding: 10px 8px;
+    padding: 0 8px;
   }
 
   .title {
@@ -429,6 +446,32 @@ function toggle() {
 
   .meta {
     gap: 10px;
+  }
+}
+
+/*
+  容器查询：详情面板一打开，列表栏就从 896px 缩到 456px。
+  那个宽度下「标题 + 右侧元信息」并排会把标题挤到只剩一百多像素，
+  必须退回「元信息在标题下方」的两行式。
+
+  用容器查询而不是媒体查询，是因为触发条件是**这一行所在的栏有多宽**，
+  不是窗口有多宽——同一个 1440px 窗口下，详情开与不开是两种完全不同的
+  排版。媒体查询在这里判断不了。
+*/
+@container (max-width: 560px) {
+  .body {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+  }
+
+  .meta {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .meta-item:first-child {
+    max-width: none;
   }
 }
 </style>

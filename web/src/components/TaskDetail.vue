@@ -272,21 +272,24 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
 <template>
   <aside class="panel" aria-label="任务详情">
     <header class="panel-head">
-      <span class="status" :class="{ 'is-done': done, 'is-canceled': canceled }">
-        <span class="status-dot" aria-hidden="true" />{{ statusLabel }}
-      </span>
-      <button class="close" type="button" title="关闭" aria-label="关闭" @click="emit('close')">
-        <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
-          <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" />
-        </svg>
-      </button>
-    </header>
+      <!--
+        标题放在钉住的头部里，而不是跟着正文一起滚。
 
-    <div class="panel-body">
-      <Transition name="memo">
-        <p v-if="err" class="alert alert-error">{{ err }}</p>
-        <p v-else-if="okHint" class="alert alert-success">{{ okHint }}</p>
-      </Transition>
+        面板内容 1066px、可视区 655px，滚到下面改「优先级」时标题已经
+        滚出视野——纵向长表单里，改到第三屏就不知道自己在改哪一条。
+        头部本来就钉着（状态 + 关闭），把标题并进去不增加任何固定高度，
+        却换来「任何时候都能看到我在编辑什么」。
+      -->
+      <div class="head-row">
+        <span class="status" :class="{ 'is-done': done, 'is-canceled': canceled }">
+          <span class="status-dot" aria-hidden="true" />{{ statusLabel }}
+        </span>
+        <button class="close" type="button" title="关闭" aria-label="关闭" @click="emit('close')">
+          <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+            <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" />
+          </svg>
+        </button>
+      </div>
 
       <!-- 标题不用带 label 的表单字段：它是这条任务本身，
            应该是面板里最大的字，而不是「一个输入框」 -->
@@ -298,31 +301,49 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
         placeholder="任务标题"
         aria-label="任务标题"
       />
+    </header>
 
-      <div class="field">
-        <label class="field-label">备注</label>
-        <MarkdownEditor
-          v-model="body"
-          :task-id="props.task.id"
-          @attached="onAttached"
-          @error="(m) => (err = m)"
-        />
+    <div class="panel-body">
+      <Transition name="memo">
+        <p v-if="err" class="alert alert-error">{{ err }}</p>
+        <p v-else-if="okHint" class="alert alert-success">{{ okHint }}</p>
+      </Transition>
+
+      <!--
+        正文与附件同属「内容」，收进一个分组。
+        原先它们是两个平级的 .field，备注的编辑器背后一个浅底、附件里又
+        一个浅底虚线框，同一屏出现三层不同的底色，读的时候分不清哪层是
+        容器、哪层是内容。合成一组的代价只是少了两个标题之间的 16px。
+      -->
+      <div class="block">
+        <div class="field">
+          <label class="field-label">备注</label>
+          <MarkdownEditor
+            v-model="body"
+            :task-id="props.task.id"
+            @attached="onAttached"
+            @error="(m) => (err = m)"
+          />
+        </div>
+
+        <div class="field">
+          <AttachmentPanel
+            :task-id="props.task.id"
+            :items="attachments"
+            @changed="onAttached"
+            @insert="insertAttachment"
+            @error="(m) => (attErr = m)"
+          />
+          <p v-if="attErr" class="hint err-text">{{ attErr }}</p>
+        </div>
       </div>
 
-      <div class="field">
-        <AttachmentPanel
-          :task-id="props.task.id"
-          :items="attachments"
-          @changed="onAttached"
-          @insert="insertAttachment"
-          @error="(m) => (attErr = m)"
-        />
-        <p v-if="attErr" class="hint err-text">{{ attErr }}</p>
-      </div>
-
-      <!-- 属性区：用一个浅底分组把「元信息」和「正文」分开。
-           正文是内容，下面这些是这条任务的坐标。 -->
-      <div class="meta-block">
+      <!--
+        属性区：这条任务落在哪个项目、什么时候算完、多重、预计多久。
+        四项都是「坐标」，所以同在一个浅底分组里。工时、提醒不在这里——
+        那些是「它要怎么占用你」，不是它是什么。
+      -->
+      <div class="block block-sunken">
         <div class="field">
           <label class="field-label" for="t-project">所属项目</label>
           <select id="t-project" v-model="projectID" class="input">
@@ -348,15 +369,29 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
             >
               {{ k.l }}
             </button>
+
+            <!--
+              输入框跟在胶囊后面同一行，而不是掉到下一行。
+              掉下去之后它变成一个孤立的、通栏灰框，与上面三个胶囊之间
+              隔着 6px 的普通字段间距——看起来像属于「下面那个字段」，
+              而下面那个字段是「优先级」。放到同一行后，
+              「三个选一个 + 选了才出现的输入框」是一眼能读完的一个整体。
+            -->
+            <input
+              v-if="endKind === 'date'"
+              v-model="endDate"
+              class="input kind-input"
+              type="date"
+              aria-label="计划完成日期"
+            />
+            <input
+              v-if="endKind === 'date_time'"
+              v-model="endAt"
+              class="input kind-input"
+              type="datetime-local"
+              aria-label="计划完成时刻"
+            />
           </div>
-          <input v-if="endKind === 'date'" v-model="endDate" class="input" type="date" aria-label="计划完成日期" />
-          <input
-            v-if="endKind === 'date_time'"
-            v-model="endAt"
-            class="input"
-            type="datetime-local"
-            aria-label="计划完成时刻"
-          />
           <p v-if="endDisplay" class="hint">当前：{{ endDisplay }}</p>
         </div>
 
@@ -379,9 +414,8 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
         </div>
       </div>
 
-      <!-- 提醒与催办放在属性区之外：它们不是「这条任务的坐标」，
-           而是「它要怎么打扰你」，是两个不同的问题。 -->
-      <div class="notify-block">
+      <!-- 提醒与催办：两个都是「它要怎么打扰你」，合在一组 -->
+      <div class="block block-sunken notify-block">
         <!-- 工时排在提醒之前。理由：工时是「已经发生了什么」（事实），
              提醒是「将来要发生什么」（约定）。在一份任务的记录里，
              事实应该先于约定被看到。 -->
@@ -419,7 +453,7 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
                 :disabled="nudgeBusy"
                 @change="patchNudge({ local: ($event.target as HTMLInputElement).value })"
               />
-              <span>之后催一次</span>
+              <span>之后催办</span>
             </label>
             <!-- 「实际会发到哪」必须显示：项目没配渠道时是回退站内，
                  不是不发。不写清楚会被理解成「没配渠道所以不催了」。 -->
@@ -494,11 +528,17 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
 .panel-head {
   display: flex;
   flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: 10px var(--sp-4) var(--sp-3);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.head-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: 10px var(--sp-4);
-  border-bottom: 1px solid var(--hairline);
 }
 
 .status {
@@ -569,7 +609,10 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
 }
 
 /* 标题输入：去掉输入框的全部装饰，只留一个大的文本块。
-   用户点进来是想改标题本身，不是在填一个表单域。 */
+   用户点进来是想改标题本身，不是在填一个表单域。
+
+   放在钉住的头部里不影响高度：它是 <input>，长标题横向滚动，
+   永远不会折行把头部撑高。 */
 .title-input {
   width: 100%;
   padding: 0;
@@ -614,11 +657,17 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
   text-transform: uppercase;
 }
 
-/* 属性区：浅底 + 圆角把元信息整块圈起来，和正文形成两个区域 */
-.meta-block {
+/* 三块内容（正文 / 属性 / 提醒）共用一个容器样式，间距靠 gap 决定。
+   「属性」和「提醒」加浅底，把一簇字段圈成一组；正文区不加底色——
+   正文自己已经有编辑器的底和附件区的虚线框，再套一层就有三层，
+   反而更乱。 */
+.block {
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
+}
+
+.block-sunken {
   padding: var(--sp-4);
   background: var(--bg-subtle);
   border-radius: var(--radius);
@@ -626,7 +675,19 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
 
 .kind {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 5px;
+}
+
+/* 「按日期 / 精确到分钟」选中后才出现的输入框。
+   吃掉剩余宽度，和胶囊排成一行；最小宽度兜住窄面板下
+   datetime-local 被压得看不出是日期的情况。 */
+.kind-input {
+  flex: 1;
+  min-width: 148px;
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 
 .chip {
@@ -666,14 +727,11 @@ const endDisplay = computed(() => formatPlan(props.task.plannedEnd, wb.timeZone)
   font-size: var(--fs-xs);
 }
 
-/* 提醒与催办：浅底分组，与属性区同一种容器，但内部结构完全不同 */
+/* 提醒与催办：内部结构与属性区不同，容器样式复用 .block-sunken */
 .notify-block {
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
-  padding: var(--sp-4);
-  background: var(--bg-subtle);
-  border-radius: var(--radius);
 }
 
 .nudge {

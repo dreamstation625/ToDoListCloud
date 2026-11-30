@@ -288,14 +288,10 @@ const hasActiveFilter = computed(() => {
             <path d="M15 19.5h13M15 25.5h9M15 31h5.5" />
             <path d="M28.5 32.5l3.5 3.5 6-7" class="tick" />
           </svg>
-          <p class="empty-title">这一页还是空的</p>
+          <p class="empty-title">还没有任务</p>
           <p class="empty-hint">
-            <template v-if="hasActiveFilter">
-              当前条件没筛出任务。放宽筛选或换个项目看看。
-            </template>
-            <template v-else>
-              在上面的输入框写下第一件事，回车即可建好。之后再慢慢补细节。
-            </template>
+            <template v-if="hasActiveFilter">当前条件没有匹配的任务。</template>
+            <template v-else>在上方输入标题，回车添加。</template>
           </p>
         </div>
 
@@ -412,6 +408,34 @@ const hasActiveFilter = computed(() => {
 
 .center {
   min-width: 0;
+  /* TaskRow 内部用容器查询决定「元信息在右侧」还是「在标题下方」。
+     容器宽度取 .center 的宽度（详情面板开合会改变它），
+     正好对应「这一栏有多宽」，而不是窗口有多宽。 */
+  container-type: inline-size;
+  container-name: tasklist;
+}
+
+/*
+  列表内容宽度上限。
+
+  中间栏最宽能到 896px（1440 窗口、详情关闭）。但一条任务的标题通常只有
+  200~350px，元信息又是固定几十像素——中间就会空出 300~650px 不等的
+  空白。实测下来这个空隙大到读的时候要在两截之间来回跳，反而比之前
+  缩成一团更难扫。
+
+  限制在 760px 后：标题 + 元信息是一段连续的、可以用余光扫完的行，
+  右边也留出足够余量不至于贴边。上限只作用于内容，不是把栏缩窄，
+  所以窗口再宽也只是外边距变大，不会出现「栏窄了但内容居中偏移」。
+*/
+.head,
+:deep(.quick),
+:deep(.filters),
+:deep(.empty),
+:deep(.skeleton-list),
+.group,
+.alert,
+.more {
+  max-width: 760px;
 }
 
 .head {

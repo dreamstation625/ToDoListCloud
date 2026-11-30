@@ -71,7 +71,7 @@ defineExpose({ focus })
       v-model="title"
       class="input bare"
       type="text"
-      :placeholder="placeholder ?? '写下一件事，回车添加'"
+      :placeholder="placeholder ?? '新增任务，回车确定'"
       :disabled="busy"
       maxlength="500"
       autocomplete="off"

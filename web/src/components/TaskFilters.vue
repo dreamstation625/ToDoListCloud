@@ -152,11 +152,17 @@ function hasActive(): boolean {
         >
           仅逾期
         </button>
-
-        <button class="chip ghost" type="button" @click="emit('save')">存为视图</button>
       </div>
 
       <span class="spacer" />
+
+      <!--
+        「存为视图」推到整行右端。
+        它是动作用，不是筛选条件；夹在胶囊中间会被当成第七个可勾选项。
+        顺带把这一行的右半边填满——896px 宽的一栏里，左侧六个小胶囊
+        只占一半，右边空着显得整块没排完。
+      -->
+      <button class="chip ghost save-view" type="button" @click="emit('save')">存为视图</button>
     </div>
   </div>
 </template>
@@ -352,6 +358,11 @@ function hasActive(): boolean {
   color: var(--accent);
 }
 
+/* 推到右端，与上方搜索框里的排序控件右边缘对齐 */
+.save-view {
+  margin-left: auto;
+}
+
 .divider {
   width: 1px;
   height: 16px;
@@ -439,6 +450,11 @@ function hasActive(): boolean {
   .spacer,
   .divider {
     display: none;
+  }
+
+  /* 手机上右端推不推没意义（那一行本来就换行了），恢复跟随排布 */
+  .save-view {
+    margin-left: 0;
   }
 }
 </style>
