@@ -58,15 +58,69 @@ export const useRemindersStore = defineStore('reminders', () => {
     }
   }
 
-  /** 只刷新红点，不换列表。轮询用它，避免列表在用户眼前跳动。 */
-  async function refreshUnread(): Promise<void> {
+  /* ---- 新通知广播 --------------------------------------------------------
+   谁关心「刚刚来了新通知」谁就注册一个回调。目前只有壳层注册，用来弹
+   右下角提示。做成回调而不是「把提示队列放进 store」，是因为队列属于
+   界面状态（这一刻屏幕上还留着哪些卡片），业务状态不应负责它。
+   ------------------------------------------------------------------------ */
+  let onFresh: ((items: Notification[]) => void) | null = null
+
+  function emitFresh(items: Notification[]): void {
+    onFresh?.(items)
+  }
+
+  /** 注册回调，返回注销函数。多个页面同时挂着壳层时后者覆盖前者。 */
+  function onFreshNotification(fn: (items: Notification[]) => void): () => void {
+    onFresh = fn
+    return () => {
+      if (onFresh === fn) onFresh = null
+    }
+  }
+
+  /**
+   * 只刷新红点，不换列表。轮询用它，避免列表在用户眼前跳动。
+   *
+   * 只要未读数变多，就**主动把新通知广播出去**（见 emitFresh），
+   * 由壳层负责弹出右下角的提示。广播放在这里而不是调用方，是因为
+   * 会改变未读数的路径不止轮询一条：设置页点「发测试通知」也是直接
+   * 调这个方法。原来只有在 tick 里才广播，于是「点测试 → 角标变了
+   * 但右下角没提示」，看起来像提示功能没做。
+   */
+  async function refreshUnread(): Promise<Notification[]> {
+    const before = unread.value
+    let fresh: Notification[] = []
     try {
+      // limit=3 而不是 1：要拿最新那条的标题去弹提示。取 3 是为了
+      // 在「一次来了好几条」时不至于只看到最早的那条。
       const res = await api.get<{ items: Notification[]; unread: number }>(
-        '/api/v1/notifications?limit=1',
+        '/api/v1/notifications?limit=3',
       )
-      unread.value = res.unread ?? 0
+      const next = res.unread ?? 0
+      unread.value = next
+      if (next <= before) return []
+      fresh = (res.items ?? []).filter((n) => !n.read)
+      if (!fresh.length) {
+        /* 拉不到具体条目时也给一条占位：未读数明明变多了，
+           却什么都不提示，用户会以为角标是自己多出来的。 */
+        fresh = [
+          {
+            id: `synthetic-${Date.now()}`,
+            title: next === 1 ? '你有 1 条新通知' : `你有 ${next - before} 条新通知`,
+            body: '',
+            read: false,
+            createdAt: new Date().toISOString(),
+          },
+        ]
+      }
+      return fresh
     } catch {
       // 轮询失败保持原值：把红点清掉比留着一个旧数字更糟。
+      return []
+    } finally {
+      /* 放在 finally 里：即使上面的 return 走了「没有新通知」那条路，
+         fresh 是空数组，emitFresh 也会自然什么都不做。
+         这样「有没有新东西」的判断只写一遍。 */
+      if (fresh.length) emitFresh(fresh)
     }
   }
 
@@ -85,6 +139,59 @@ export const useRemindersStore = defineStore('reminders', () => {
     await api.post('/api/v1/notifications/read-all')
     unread.value = 0
     notifications.value = notifications.value.map((n) => ({ ...n, read: true }))
+  }
+
+  /**
+   * 全局未读轮询。
+   *
+   * 原来这个轮询写在 NotificationsView 的 onMounted 里，等于「只有待在
+   * 通知页才轮询」——而用户真正需要红点的时候恰恰是他不在通知页的时候。
+   * 移到这里由壳层统一驱动，每个登录后的页面都有。
+   *
+   * 三条克制：
+   *   - 页面不可见时不请求（后台页签一直发请求纯属浪费）；
+   *   - 正在通知页时不请求（那一页自己会拉完整列表，含未读数）；
+   *   - 串行不重叠：上一次还没回来就跳过这一拍，避免网络差时堆请求。
+   *
+   * 90 秒是折中：提醒本身按分钟级触发，更密没有意义；更疏会让用户
+   * 处理完一件事后还要等半天才看到角标变化。
+   */
+  const POLL_MS = 90_000
+  let pollTimer = 0
+  let polling = false
+
+  async function pollOnce(): Promise<void> {
+    if (polling) return
+    if (document.visibilityState !== 'visible') return
+    // 通知页自己会调 loadNotifications，那里已经带了未读数。
+    if (window.location.pathname === '/notifications') return
+    polling = true
+    try {
+      /* 不在这里广播：refreshUnread 内部已经广播了。之前两条路各写一次，
+         设置页那条（直接调 refreshUnread）漏了广播，于是「点测试通知
+         只变角标、不弹提示」。广播只留一处，漏不掉。 */
+      await refreshUnread()
+    } finally {
+      polling = false
+    }
+  }
+
+  /** 幂等：重复调用不会叠加多个定时器（多个页面都挂载壳层时很常见）。 */
+  function startPolling(): void {
+    if (pollTimer) return
+    pollTimer = window.setInterval(() => void pollOnce(), POLL_MS)
+    // 切回页面时立刻补一次，不用等下一个 90 秒。
+    document.addEventListener('visibilitychange', onVisible)
+  }
+
+  function stopPolling(): void {
+    if (pollTimer) window.clearInterval(pollTimer)
+    pollTimer = 0
+    document.removeEventListener('visibilitychange', onVisible)
+  }
+
+  function onVisible(): void {
+    if (document.visibilityState === 'visible') void pollOnce()
   }
 
   /* ---- 渠道配置 ---- */
@@ -253,6 +360,9 @@ export const useRemindersStore = defineStore('reminders', () => {
     refreshUnread,
     markRead,
     markAllRead,
+    startPolling,
+    stopPolling,
+    onFreshNotification,
 
     channels,
     statuses,

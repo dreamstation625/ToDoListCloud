@@ -9,7 +9,7 @@
  * 列表与未读数一次请求同源（见后端 handleListNotifications），
  * 因此这里不做任何本地计数——本地数只能数到已加载的那一页。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
 import { formatInstant, formatLocalDate } from '@/lib/datetime'
@@ -23,24 +23,23 @@ const router = useRouter()
 const route = useRoute()
 
 const err = ref('')
-let timer = 0
 
 onMounted(async () => {
   await store.loadNotifications()
-  /* 红点要反映「刚发来的」，所以轮询一次未读数。
-     60 秒是刻意的折中：更密没有意义（提醒本身按分钟级触发），
-     更疏会让用户处理完一件事后还要等半天才看到新通知。
-     只在页面可见时轮询——后台页签一直发请求纯属浪费。 */
-  timer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void store.refreshUnread()
-  }, 60_000)
+  /*
+   * 这一页**不自己轮询**未读数。
+   *
+   * 原来这里挂了一个 60 秒的定时器，问题是它只在这一页存在——用户离开
+   * 通知页之后，左下角的红点就再也不会自己更新了，而需要红点的时候
+   * 恰恰是他不在这一页的时候。现在轮询统一由 AppShell 驱动（见
+   * reminders.startPolling），壳层里跳过 /notifications 这个路径，
+   * 因为这一页自己会拉完整列表，未读数随列表一起回来。
+   */
 
   // 从推送点进来时带着 ?task=<id>，直接打开那条任务。
   const taskID = typeof route.query.task === 'string' ? route.query.task : ''
   if (taskID) void jumpToTask(taskID)
 })
-
-onBeforeUnmount(() => window.clearInterval(timer))
 
 /** 切换「只看未读」时游标失效，必须从第一页重来。 */
 watch(

@@ -8,14 +8,66 @@
  * 在「我的一天」和「全部任务」之间跳，把导航收进汉堡菜单会多两次点击。
  * 所以它一直可见，靠字号、图标、留白把它做得安静而不是抢眼。
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useRemindersStore } from '@/stores/reminders'
+import NotificationToast from '@/components/NotificationToast.vue'
+import type { Notification } from '@/lib/types'
 
 const auth = useAuthStore()
 const router = useRouter()
 const reminders = useRemindersStore()
+
+/*
+ * 右下角的新通知提示。
+ *
+ * 队列放在壳层而不是 store 里：它是「这一刻屏幕上还有什么没关掉」，
+ * 属于界面状态，不是业务状态。放进 store 会跟着热更新、页面切换一起
+ * 漂移，而且多个页面同时挂着壳层时会出现重复。
+ */
+const toasts = ref<Notification[]>([])
+const TOAST_MS = 9_000
+const toastTimers = new Map<string, number>()
+
+function dismissToast(id: string): void {
+  const t = toastTimers.get(id)
+  if (t) window.clearTimeout(t)
+  toastTimers.delete(id)
+  toasts.value = toasts.value.filter((n) => n.id !== id)
+}
+
+function pushToasts(items: Notification[]): void {
+  // 顶掉已经不在列表里的同 id 项，避免同一通知出现两次。
+  const seen = new Set(toasts.value.map((n) => n.id))
+  const add = items.filter((n) => !seen.has(n.id))
+  if (!add.length) return
+  toasts.value = [...add, ...toasts.value]
+  for (const n of add) {
+    // 每条自己计时，互不覆盖：一次来三条时应该是「先来的先消失」，
+    // 而不是「最后一条刷新所有人的倒计时」。
+    toastTimers.set(
+      n.id,
+      window.setTimeout(() => dismissToast(n.id), TOAST_MS),
+    )
+  }
+}
+
+let offFresh: (() => void) | null = null
+
+onMounted(() => {
+  /* 轮询放在壳层：原来只有通知页在轮询，等于「不在通知页就永远看不到
+     红点变化」，而用户需要红点的时候恰恰是不在通知页的时候。 */
+  reminders.startPolling()
+  offFresh = reminders.onFreshNotification(pushToasts)
+})
+
+onBeforeUnmount(() => {
+  reminders.stopPolling()
+  offFresh?.()
+  for (const t of toastTimers.values()) window.clearTimeout(t)
+  toastTimers.clear()
+})
 
 const nav = [
   { name: 'my-day', label: '我的一天', to: '/', icon: 'sun' },
@@ -163,6 +215,25 @@ async function signOut() {
         <slot />
       </div>
     </main>
+
+    <!--
+      右下角的新通知提示。整个壳层只有这一处，所以不会重复。
+
+      必须 Teleport 到 body，不能就地挂在 .shell 里。
+      .shell 有 `position: relative; z-index: 1`，这在 CSS 里创建了一个
+      stacking context——一旦进了它，里面写多大的 z-index 都只在 .shell
+      内部比较大小，对外整体还是 z-index: 1。而任务详情的浮层是
+      <Teleport to="body"> 出来的、z-index 60，直接作用在根层级上。
+      于是浮层一打开，遮罩就把 toast 整块盖住了：看得见一点影子、点不到，
+      关不掉。实测 elementFromPoint 在 toast 中心返回的是 detail-scrim。
+
+      两个解法（把 .shell 的 z-index 去掉 / 把 toast 也提到 body），选了
+      后者：.shell 的 z-index: 1 是为了压住 body 上那层纸纹伪元素，
+      动它会影响整页的绘制顺序。
+    -->
+    <Teleport to="body">
+      <NotificationToast :items="toasts" @dismiss="dismissToast" />
+    </Teleport>
   </div>
 </template>
 

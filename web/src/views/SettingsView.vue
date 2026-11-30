@@ -134,6 +134,15 @@ async function runTest(kind: Channel, targetId?: string) {
   try {
     // 这个接口总是返回 200，成败在响应体里。因此不用 try/catch 判成败。
     testResult.value = { ...testResult.value, [key]: await rem.testChannel(kind, targetId) }
+    /*
+     * 站内通知测完要立刻把「有新消息」反映到界面上。
+     *
+     * 不发这一下的话，用户点完看到「已发出：…」，然后左下角那个铃铛
+     * 一点变化都没有——因为未读数是各处按需拉取的，没有任何东西会
+     * 因为「刚刚发了一条」而主动去取。用户只会以为测试没生效，实际
+     * 上通知已经躺在库里了，点进通知页才看得到。
+     */
+    if (kind === 'inapp') await rem.refreshUnread()
   } catch (e) {
     // 只有请求本身失败（网络、未登录）才会走到这里。
     testResult.value = {
@@ -349,7 +358,11 @@ const pushSupport = computed(() => {
             >
               添加
             </button>
-            <!-- 站内通知不需要测试按钮：它一定会成功，测了也没有信息量 -->
+            <!-- 站内通知也给一个测试按钮。
+                 原来的注释说「它一定会成功，测了没有信息量」，但用户点它
+                 真正想确认的不是「渠道能不能发」，而是「发出来的东西我到
+                 哪里去看」——所以测完必须让左下角的通知角标立刻变，否则
+                 点了没反应、还要自己想起来去通知页翻，等于没测。 -->
             <button
               v-else-if="ch === 'inapp'"
               class="mini"
@@ -623,9 +636,23 @@ h3 {
   flex-direction: column;
 }
 
+/*
+ * 渠道行：左边一块说明，右边一个按钮，测试结果要独占下方一整行。
+ *
+ * flex-wrap 绝对不能省。第三个子元素 `.test-result.wide` 用
+ * `flex: 0 0 100%` 表示「占满整行」，而它只有在容器允许换行时才
+ * 真的会折下去；在禁止换行的 flex 容器里，一个 basis 100% 的项
+ * 会和前面两项一起硬挤在一行里，把 `.ch-main` 压到只剩一个字宽
+ * ——「站内通知」四个字于是竖排成一列，下面那句提示也逐字竖排。
+ *
+ * 这个 bug 只在**点过「发测试通知」之后**才出现，因为 `.test-result`
+ * 是 v-if 渲染的，没测过的行根本不存在第三个子元素。所以从截图上看
+ * 是「站内通知这一行坏了、别的行是好的」，很容易误判成那一行特有的问题。
+ */
 .ch-row {
   display: flex;
   align-items: flex-start;
+  flex-wrap: wrap;
   gap: var(--sp-3);
   padding: var(--sp-3) 0;
   border-top: 1px solid var(--hairline);
@@ -754,9 +781,10 @@ h3 {
   color: var(--danger);
 }
 
-/* 站内通知的测试结果在行尾，要跨过整行的宽度 */
+/* 站内通知的测试结果在行尾，要跨过整行的宽度。
+   配合 .ch-row 的 flex-wrap: wrap 才会真的折到下一行；见那里的注释。 */
 .test-result.wide {
-  flex: 0 0 100%;
+  flex: 1 0 100%;
   order: 9;
   margin-top: 2px;
 }
