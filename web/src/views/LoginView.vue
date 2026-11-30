@@ -46,11 +46,7 @@ async function submit() {
     <section class="aside" aria-label="产品介绍">
       <div class="aside-inner">
         <div class="brand">
-          <span class="mark" aria-hidden="true">
-            <svg viewBox="0 0 20 20" width="20" height="20">
-              <path d="M4 6.2h12M4 10h8.5M4 13.8h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-            </svg>
-          </span>
+          <img class="mark" src="/brand/todolistcloud.svg" width="28" height="28" alt="" />
           <span class="wordmark">ToDoListCloud</span>
         </div>
 
@@ -164,14 +160,8 @@ async function submit() {
 }
 
 .mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  background: linear-gradient(155deg, var(--accent-soft), var(--accent-softer));
-  border: 1px solid hsl(var(--accent-h) 55% 30% / 14%);
-  border-radius: 8px;
-  color: var(--accent);
+  display: block;
+  flex: 0 0 auto;
 }
 
 .wordmark {

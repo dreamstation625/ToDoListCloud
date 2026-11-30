@@ -45,17 +45,7 @@ async function signOut() {
       <!-- 品牌区：图标 + 两行文字锁定。副标题用一个很小的说明，
            比重复产品名有信息量。 -->
       <RouterLink class="brand" to="/" aria-label="回到我的一天">
-        <span class="mark" aria-hidden="true">
-          <svg viewBox="0 0 20 20" width="20" height="20">
-            <path
-              d="M4 6.2h12M4 10h8.5M4 13.8h5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-            />
-          </svg>
-        </span>
+        <img class="mark" src="/brand/todolistcloud.svg" width="30" height="30" alt="" />
         <span class="lockup">
           <span class="wordmark">ToDoListCloud</span>
           <span class="tagline">自托管任务台</span>
@@ -211,16 +201,10 @@ async function signOut() {
 }
 
 .mark {
-  display: grid;
+  display: block;
   flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  background: linear-gradient(155deg, var(--accent-soft), var(--accent-softer));
-  border: 1px solid hsl(var(--accent-h) 55% 30% / 14%);
-  border-radius: 9px;
+  border-radius: 24%;
   box-shadow: var(--shadow-xs);
-  color: var(--accent);
   transition:
     transform var(--dur) var(--ease-spring),
     box-shadow var(--dur) var(--ease);
@@ -500,7 +484,6 @@ async function signOut() {
   .mark {
     width: 26px;
     height: 26px;
-    border-radius: 8px;
   }
 
   .tagline {

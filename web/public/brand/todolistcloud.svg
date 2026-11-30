@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">ToDoListCloud</title>
+  <defs>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="5" y1="3" x2="58" y2="64">
+      <stop stop-color="#1B7667" />
+      <stop offset=".62" stop-color="#104A47" />
+      <stop offset="1" stop-color="#0B353B" />
+    </linearGradient>
+    <linearGradient id="cloud" gradientUnits="userSpaceOnUse" x1="32" y1="17" x2="32" y2="48">
+      <stop stop-color="#F5FFFC" />
+      <stop offset="1" stop-color="#CFF6E7" />
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#tile)" />
+  <path fill="url(#cloud)" d="M22.3 47.5C16.2 47.5 11.3 42.7 11.3 36.8c0-5.3 3.9-9.7 9.2-10.5a12.9 12.9 0 0 1 24.2-1.7A11.7 11.7 0 0 1 42 47.5H22.3Z" />
+  <path d="m22.8 33.9 6.1 6.1 12.2-12.2" fill="none" stroke="#15584F" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
