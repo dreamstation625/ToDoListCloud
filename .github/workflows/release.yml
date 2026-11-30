@@ -186,23 +186,30 @@ jobs:
       #
       # 包内名字是 `todolistcloud`（不带版本号与平台后缀），而 Dockerfile 里
       # COPY 的是 bin/todolistcloud-linux-amd64 —— 这里做一次改名，保持
-      # Dockerfile 不用跟着发行包命名变。**改名不能省**：包内名字一改，
-      # 旧写法 `tar -xzf ... -C bin` 解出来的是 bin/todolistcloud，
-      # 而下一行 chmod 针对的是 bin/todolistcloud-linux-amd64，
-      # chmod 会以「No such file」失败——好在它是显式报错；
-      # 但若当初把 chmod 写成 `|| true`，问题就会一路滑到 docker build
-      # 才以一句 "COPY failed" 暴露，看不出根因在打包环节。
+      # Dockerfile 不用跟着发行包命名变。
       #
-      # **只抽二进制，不要整包解开**：包里现在还带着 README/LICENSE/
-      # openapi 等文档，`tar -xzf ... -C bin` 会把它们一起倒进 bin/，
-      # 随后 .dockerignore 之外的这个目录就被 COPY 进镜像了。
+      # 这一步**曾经是一行 tar -xzf 直接解**，写的是 `./todolistcloud`。
+      # v1.0.0 发布时它在这里红了：
+      #
+      #   tar: ./todolistcloud: Not found in archive
+      #
+      # 而前一步「核对包内容」是绿的——它刚确认过包里确实有 todolistcloud。
+      # 两边都没错：归档由 make-dist-archive.py 生成，arcname 是裸文件名，
+      # 不带 `./` 前缀。v0.1.1 能过只是因为当时打包还走 `tar -czf ... -C . .`，
+      # 成员名自带前缀；换打包器之后解包这行没跟着改，两边就被隐式绑住了。
+      #
+      # 现在改成调 scripts/extract-dist-binary.py：它按 basename 在归档里
+      # 找成员，前缀怎么写都命中，并且只抽这一个文件（整包解开会把
+      # README/LICENSE/openapi 一起倒进 bin/，跟着 COPY 进镜像）。
+      # 同时显式写 0755，不依赖归档里记的 mode。
       - name: 还原 Linux 二进制
         run: |
-          mkdir -p bin
-          tar -xzf out/*-linux-amd64.tar.gz -C bin ./todolistcloud
-          mv bin/todolistcloud bin/todolistcloud-linux-amd64
-          chmod +x bin/todolistcloud-linux-amd64
+          python3 scripts/extract-dist-binary.py \
+            out/*-linux-amd64.tar.gz bin todolistcloud-linux-amd64
           file bin/todolistcloud-linux-amd64
+          # 空文件或权限不对时，后面 docker build 只会给一句 COPY failed，
+          # 看不出根因在这一步，所以在这里先断言一次。
+          test -x bin/todolistcloud-linux-amd64
 
       # 注意顺序：**先 login 再 setup-buildx**。
       # buildx 的 BuildKit 是独立进程，不会自动继承 docker 的登录状态；

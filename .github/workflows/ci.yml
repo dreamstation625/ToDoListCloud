@@ -107,6 +107,18 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o /tmp/todolistcloud ./cmd/todolistcloud
           /tmp/todolistcloud version
 
+      # 发行链路冒烟：真的打一次包，再真的从包里把二进制取出来。
+      #
+      # 必须放在 CI 里，而不是等 release.yml 自己发现——v1.0.0 的事实是：
+      # 编译、打包、核对包内容全绿，到「从包里取二进制」那一步才红，
+      # 而此时标签已经推上去了。上面所有检查都没有生成过发行包，
+      # 所以「包生成了但取不出东西」这类问题对它们完全不可见。
+      #
+      # 走的是 scripts/verify-dist-chain.sh，它只调用生产用的那几个脚本，
+      # 发布流水线改到哪里，这里跟着一起变，不会各说各话。
+      - name: 发行链路冒烟
+        run: bash scripts/verify-dist-chain.sh
+
   # 顺手清理历史运行记录。
   #
   # 为什么不放在独立的定时 workflow 里：GitHub 的 schedule 实测不可靠 ——
