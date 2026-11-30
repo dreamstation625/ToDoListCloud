@@ -252,6 +252,9 @@ func TestProtectedEndpointsRequireAuth(t *testing.T) {
 		{http.MethodGet, "/api/v1/projects"},
 		{http.MethodPost, "/api/v1/projects"},
 		{http.MethodGet, "/api/v1/me"},
+		// 检查更新要登录：这是给已登录用户看的通知，匿名暴露等于把
+		// 「这个实例在哪个版本」和上游仓库地址白送给任何扫端口的。
+		{http.MethodGet, "/api/v1/update"},
 	}
 
 	for _, e := range endpoints {

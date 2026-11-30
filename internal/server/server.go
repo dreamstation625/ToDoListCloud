@@ -26,6 +26,7 @@ import (
 	"github.com/dreamstation625/ToDoListCloud/internal/recurrence"
 	"github.com/dreamstation625/ToDoListCloud/internal/reminder"
 	"github.com/dreamstation625/ToDoListCloud/internal/task"
+	"github.com/dreamstation625/ToDoListCloud/internal/update"
 	"github.com/dreamstation625/ToDoListCloud/internal/view"
 	"github.com/dreamstation625/ToDoListCloud/web"
 )
@@ -60,6 +61,13 @@ type Server struct {
 	converter   convert.Converter
 	start       time.Time
 	build       BuildInfo
+
+	// updates 检查上游有没有更新的正式版本。
+	//
+	// 检查由服务端发起：自托管实例常常部署在没有外网出口的内网里，
+	// 浏览器能出网不代表服务端能，反过来服务端能出网时浏览器必然
+	// 也能拿到结果。缓存在 Checker 内部，不占进程外资源。
+	updates *update.Checker
 
 	// 备份与恢复。backups 负责包的生成/校验/保留，
 	// backupState 负责「恢复中」这类跨请求的进程内状态。
@@ -188,6 +196,8 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		}),
 		restoreState: &restoreState{},
 		restores:     newRestoreQueue(),
+
+		updates: update.New(),
 	}
 	s.attachReminderHook()
 	return s
@@ -293,6 +303,9 @@ func (s *Server) Routes() http.Handler {
 	// 需要登录的端点。
 	mux.HandleFunc("GET /api/v1/me", s.requireAuth(s.handleMe))
 	mux.HandleFunc("PATCH /api/v1/preferences", s.requireAuth(s.handlePatchPreferences))
+	// 检查更新。要登录：这是给已登录用户看的通知，匿名暴露等于把
+	// 「这个实例在哪个版本」和「上游仓库地址」白送给任何扫端口的。
+	mux.HandleFunc("GET /api/v1/update", s.requireAuth(s.handleCheckUpdate))
 	// 改密码。走 POST 是因为它带条件（旧密码）且有副作用（撤销其他会话），
 	// 不是「把某个字段改成新值」，见 handleChangePassword 里的说明。
 	mux.HandleFunc("POST /api/v1/me/password", s.requireAuth(s.handleChangePassword))
@@ -576,6 +589,20 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		// 判断该断言「转换成功」还是「降级为 unsupported」。
 		"officePreview": s.converter.Available(),
 	})
+}
+
+// handleCheckUpdate 返回有没有比当前运行的版本更新的正式发布。
+//
+// 失败一律降级成 available=false：这个检查是页面加载时的顺带动作，
+// 用户没有主动要求过。绝大多数自托管实例根本没有外网出口，或者
+// 运营商把 api.github.com 拦了——这种情况下弹一句「检查更新失败」
+// 除了制造困惑没有任何用处。失败原因只进服务端日志。
+func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
+	rel := s.updates.Check(r.Context(), s.build.Version)
+	if rel.Error != "" {
+		s.log.Debug("检查更新未成功", "error", rel.Error, "current", s.build.Version)
+	}
+	writeJSON(w, http.StatusOK, rel)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

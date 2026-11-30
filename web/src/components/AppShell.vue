@@ -13,13 +13,16 @@ import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useMetaStore } from '@/stores/meta'
 import { useRemindersStore } from '@/stores/reminders'
+import { useUpdateStore } from '@/stores/update'
 import NotificationToast from '@/components/NotificationToast.vue'
+import UpdatePanel from '@/components/UpdatePanel.vue'
 import type { Notification } from '@/lib/types'
 
 const auth = useAuthStore()
 const router = useRouter()
 const reminders = useRemindersStore()
 const meta = useMetaStore()
+const upd = useUpdateStore()
 
 /*
  * 右下角的新通知提示。
@@ -65,6 +68,9 @@ onMounted(() => {
   /* 版本号只在壳层挂载时取一次。它在一次会话里不会变——换版本必然
      重启进程，页面也跟着重新加载。 */
   void meta.load()
+  /* 检查更新是「顺带发生的」：不阻塞首屏、失败静默。store 内部
+     保证一个会话只查一次，服务端还有自己的缓存兜住配额。 */
+  void upd.check()
 })
 
 onBeforeUnmount(() => {
@@ -105,8 +111,27 @@ const versionTitle = computed(() => {
   if (meta.version) parts.push(`版本 ${meta.version}`)
   if (meta.commit) parts.push(`提交 ${meta.commit.slice(0, 8)}`)
   if (meta.builtAt) parts.push(`构建于 ${meta.builtAt}`)
+  if (upd.available && upd.version) parts.push(`可更新至 ${upd.version}`)
   return parts.join('\n')
 })
+
+/*
+ * 有新版本时版本号变成可点的角标。
+ *
+ * 不用一个浮在上面的小圆点，而是把版本号本身染成强调色并加一个「↑」——
+ * 原因有两个：
+ *   - 侧边栏页脚已经很挤，再叠一个绝对定位的圆点必然压到相邻元素；
+ *   - 圆点只说明「有东西」，染色的版本号还顺便说明了「点这里有详情」，
+ *     不需要额外的说明文字。
+ *
+ * 点击后展开的是 UpdatePanel。之所以不直接跳 GitHub：自托管实例多数在
+ * 内网，用户点了新窗口打不开，反倒以为坏了。先把更新内容在本地看全，
+ * 要不要去发行页由他决定。
+ */
+function openUpdate(): void {
+  if (!upd.available) return
+  upd.toggle()
+}
 
 async function signOut() {
   await auth.logout()
@@ -241,7 +266,25 @@ async function signOut() {
           v-if 而不是永远渲染：取不到就整块不占位置。留一行灰字写着
           「版本 --」比不显示更让人怀疑是不是坏了。
         -->
-        <p v-if="meta.version" class="version" :title="versionTitle">{{ meta.version }}</p>
+        <p v-if="meta.version" class="version" :title="versionTitle" :class="{ fresh: upd.available }">
+          <button
+            v-if="upd.available"
+            type="button"
+            class="version-btn"
+            data-update-badge
+            aria-haspopup="dialog"
+            :aria-expanded="upd.open"
+            :title="`有新版本 ${upd.version}，点击查看更新内容`"
+            @click="openUpdate"
+          >
+            <span class="version-text">{{ meta.version }}</span>
+            <svg class="version-arrow" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+              <path d="M8 12.5V4M4.6 7.2L8 3.8l3.4 3.4" />
+            </svg>
+            <span class="badge-dot" aria-hidden="true" />
+          </button>
+          <template v-else>{{ meta.version }}</template>
+        </p>
       </div>
     </aside>
 
@@ -269,6 +312,9 @@ async function signOut() {
     <Teleport to="body">
       <NotificationToast :items="toasts" @dismiss="dismissToast" />
     </Teleport>
+
+    <!-- 更新详情面板。组件内部自己 Teleport，这里只是挂载点。 -->
+    <UpdatePanel />
   </div>
 </template>
 
@@ -534,6 +580,95 @@ async function signOut() {
   cursor: default;
   /* 允许选中：用户截图报 bug 时往往想直接复制它 */
   user-select: text;
+}
+
+/* 有新版本时的版本号。
+   染成强调色而不是加个浮点：页脚已经很挤，浮点必然压到相邻元素；
+   染色的版本号还顺带说明了「点这里」，不需要额外文字解释。 */
+.version.fresh {
+  color: var(--accent);
+}
+
+.version-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.version-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.version-arrow {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+  transition: transform var(--dur) var(--ease);
+}
+
+.version-btn:hover .version-arrow {
+  transform: translateY(-2px);
+}
+
+.version-btn:hover {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+.version-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+/* 角标小圆点。位置相对 .version-btn 而不是 .version：
+   后者是整行（含 padding），贴边贴得太远看不清是它的角标。 */
+.badge-dot {
+  position: absolute;
+  top: -1px;
+  right: -6px;
+  width: 5px;
+  height: 5px;
+  background: var(--accent);
+  border-radius: var(--radius-full);
+  /* 一点点呼吸感，但不做无限循环的强动画——页脚不需要抢注意力，
+     轻微的提示就够，关掉动画偏好时它会静止 */
+  animation: badge-pulse 2.4s var(--ease) infinite;
+}
+
+@keyframes badge-pulse {
+  0%,
+  70%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  85% {
+    opacity: 0.55;
+    transform: scale(1.35);
+  }
+}
+
+/* 尊重系统的「减少动态效果」设置 */
+@media (prefers-reduced-motion: reduce) {
+  .badge-dot {
+    animation: none;
+  }
 }
 
 /* ---------------------------------- 主内容区 -------------------------------- */

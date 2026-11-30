@@ -3099,6 +3099,85 @@ paths:
                 code: restore.health_check_failed
                 message: 恢复后的数据未通过健康检查，已切回原有数据；请检查备份包
 
+  /api/v1/update:
+    get:
+      tags: [auth]
+      summary: 检查有没有新版本
+      description: |
+        比较**服务端**当前运行的版本与上游仓库最新的正式发布。
+
+        由服务端出网而不是浏览器：自托管实例常常部署在没有外网出口的
+        内网里，浏览器能出网不代表服务端能。
+
+        三个需要客户端知道的行为：
+
+        - **失败不报错**。查不到（无外网、被墙、配额耗尽、仓库还没有
+          正式发布）一律返回 `200` 且 `available=false`，不带任何错误
+          信息。这是页面加载时的顺带动作，用户没有主动要求过，弹错误
+          提示只会制造困惑。失败原因只进服务端日志。
+        - **预发布不算更新**。`dev-build` 这类试验版不会提示，否则每次
+          推送 `dev` 都会让所有实例显示「有新版本」。
+        - **`dev` 构建永远返回 `available=false`**。开发构建没有可比对的
+          基准（它可能已经领先于最新正式版）。
+      responses:
+        '200':
+          description: 检查结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [available, current, checkedAt]
+                properties:
+                  available:
+                    type: boolean
+                    description: 是否确实存在比当前更新的正式版本。唯一需要判断的字段。
+                  current:
+                    type: string
+                    description: 当前运行的版本，原样回显
+                    example: v1.0.0
+                  version:
+                    type: string
+                    description: 新版本的 tag；`available=false` 时缺省
+                    example: v1.1.0
+                  notes:
+                    type: string
+                    description: 发行说明原文（Markdown），即标签页里的更新内容
+                  url:
+                    type: string
+                    description: 发行页地址，点击跳转
+                  publishedAt:
+                    type: string
+                    format: date-time
+                  assets:
+                    type: array
+                    description: 该发行里的文件
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string, example: todolistcloud-v1.1.0-linux-amd64.tar.gz}
+                        size: {type: integer, example: 7610185}
+                        url: {type: string, description: 浏览器可直接下载的地址}
+                  checkedAt:
+                    type: string
+                    format: date-time
+                    description: |
+                      本次检查的时间。结果在服务端有缓存（成功 1 小时、
+                      失败 60 秒），所以这个时间可能早于请求时间。
+              example:
+                available: true
+                current: v1.0.0
+                version: v1.1.0
+                notes: '## 新增\n- 检查更新'
+                url: https://github.com/dreamstation625/ToDoListCloud/releases/tag/v1.1.0
+                publishedAt: '2026-09-01T10:00:00Z'
+                assets:
+                  - name: todolistcloud-v1.1.0-linux-amd64.tar.gz
+                    size: 7610185
+                    url: https://github.com/dreamstation625/ToDoListCloud/releases/download/v1.1.0/todolistcloud-v1.1.0-linux-amd64.tar.gz
+                checkedAt: '2026-09-01T12:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
 components:
   securitySchemes:
     sessionCookie:
