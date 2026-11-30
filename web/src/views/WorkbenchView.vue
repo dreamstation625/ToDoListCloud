@@ -8,6 +8,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
+import ContextMenu from '@/components/ContextMenu.vue'
 import DetailLayoutToggle from '@/components/DetailLayoutToggle.vue'
 import ProjectTree from '@/components/ProjectTree.vue'
 import QuickAdd from '@/components/QuickAdd.vue'
@@ -17,7 +18,8 @@ import TaskFilters from '@/components/TaskFilters.vue'
 import TaskRow from '@/components/TaskRow.vue'
 import { api } from '@/lib/api'
 import { useDetailLayout } from '@/lib/detailLayout'
-import type { Task, TaskStatus, ViewFilter } from '@/lib/types'
+import type { MenuItem } from '@/lib/menu'
+import { isOpen, type Task, type TaskStatus, type ViewFilter } from '@/lib/types'
 import { useViewsStore } from '@/stores/views'
 import { useWorkbenchStore } from '@/stores/workbench'
 
@@ -27,6 +29,15 @@ const route = useRoute()
 const router = useRouter()
 
 const selected = ref<Task | null>(null)
+
+/*
+ * 快速输入框的引用。
+ *
+ * 右键空白处的「新建任务」要聚焦它，而不是弹一个新对话框——这一页
+ * 本来就常驻一条「新增任务，回车确定」，再开一个等于让同一个动作
+ * 有两个形态。QuickAdd 通过 defineExpose 暴露了 focus()。
+ */
+const quickAddEl = ref<{ focus: () => void } | null>(null)
 
 /* 详情呈现方式：右侧固定栏 / 浮层。偏好存在本机，见 lib/detailLayout.ts */
 const { layout: detailLayout, toggle: toggleDetailLayout } = useDetailLayout()
@@ -69,9 +80,16 @@ const headingTitle = computed(() => {
 })
 
 onMounted(async () => {
+  /* 空白处右键的兜底监听挂在 document 上（理由见 onDocumentContextMenu），
+     卸载时必须摘掉，否则切到别的页面后右键还会冒出「新建任务」。 */
+  document.addEventListener('contextmenu', onDocumentContextMenu)
   await Promise.all([wb.loadProjects(), views.load()])
   await wb.loadTasks()
   await openFromQuery()
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('contextmenu', onDocumentContextMenu)
 })
 
 /**
@@ -146,6 +164,254 @@ async function reopen(t: Task) {
     if (selected.value?.id === t.id) selected.value = updated
   } catch (e) {
     alert(e instanceof Error ? e.message : '重新打开失败')
+  }
+}
+
+/**
+ * 取消任务。
+ *
+ * 和「完成」走同样形状的专用端点（POST /cancel），不需要 version——
+ * 这一点与详情面板里的按钮完全一致，免得两处对同一条任务给出不同的
+ * 前置条件。
+ */
+async function cancelTask(t: Task) {
+  try {
+    const updated = await api.post<Task>(`/api/v1/tasks/${t.id}/cancel`)
+    wb.replaceTask(updated)
+    if (selected.value?.id === t.id) selected.value = updated
+  } catch (e) {
+    alert(e instanceof Error ? e.message : '取消任务失败')
+  }
+}
+
+/**
+ * 删除任务（进回收站）。
+ *
+ * 走 DELETE 且必须带 version——这是全项目里唯一要求 version 的任务
+ * 写操作。文案照抄详情面板的「任务会进入回收站，可恢复」，让用户在
+ * 两个入口看到同一句话，才不会怀疑右键删的更彻底。
+ */
+async function removeTask(t: Task) {
+  if (!window.confirm(`删除「${t.title}」？任务会进入回收站，可恢复。`)) return
+  try {
+    await api.del(`/api/v1/tasks/${t.id}?version=${t.version}`)
+    wb.removeTask(t.id)
+    if (selected.value?.id === t.id) selected.value = null
+  } catch (e) {
+    alert(e instanceof Error ? e.message : '删除任务失败')
+  }
+}
+
+/**
+ * 改优先级。
+ *
+ * 用 PATCH + version。version 用的是列表里那一份——如果这条任务刚在
+ * 别处被改过，服务端会回 409，这里把冲突翻译成人话提示用户重载，
+ * 而不是假装成功（那会让用户以为优先级已经改好了）。
+ */
+async function setPriority(t: Task, level: number) {
+  if (t.priority === level) return
+  try {
+    const updated = await api.patch<Task>(`/api/v1/tasks/${t.id}`, {
+      version: t.version,
+      priority: level,
+    })
+    wb.replaceTask(updated)
+    if (selected.value?.id === t.id) selected.value = updated
+  } catch (e) {
+    const code = e && typeof e === 'object' && 'code' in e ? (e as { code: string }).code : ''
+    alert(
+      code === 'request.version_conflict'
+        ? '这条任务刚在别处被改过，已重新加载，请再试一次。'
+        : e instanceof Error
+          ? e.message
+          : '修改优先级失败',
+    )
+    // 冲突时拉一次，让列表回到服务端的事实。
+    void wb.loadTasks()
+  }
+}
+
+/* ------------------------------- 右键菜单 ------------------------------- */
+
+/**
+ * 右键菜单的两种上下文。
+ *
+ * 前者针对一条具体任务，后者针对列表的空白处（新建）。用同一个组件、
+ * 两组 items，而不是「空白处也用 task 菜单只是禁用掉几项」——空白处
+ * 右键时根本没有任务，把一整列灰色不可点的任务操作摆出来只会让人
+ * 以为功能坏了。
+ */
+const menu = ref<{
+  kind: 'task' | 'blank'
+  x: number
+  y: number
+  task: Task | null
+}>({ kind: 'blank', x: 0, y: 0, task: null })
+
+const menuOpen = computed(() => menu.value.x !== 0 || menu.value.y !== 0)
+
+function openTaskMenu(payload: { task: Task; x: number; y: number }) {
+  menu.value = { kind: 'task', x: payload.x, y: payload.y, task: payload.task }
+}
+
+/**
+ * 空白处右键 = 新建任务。
+ *
+ * 挂在**整页**（document）上，而不是挂在 .work 或 .center 这些容器上。
+ *
+ * 这里踩过两次坑，都是「以为挂对了容器，其实有一块够不着」：
+ *
+ *   1. 先挂 .center —— 它的高度只到内容底部。列表只有两条时 .center 就是
+ *      455px，下方那一大片在视觉上和空白毫无区别，右键却毫无反应，而那块
+ *      恰恰是用户「想在空白处新建一条」时最自然会去点的地方。
+ *   2. 改挂 .work 并给它 min-height 撑满 —— 好了一些，但 .work 之外还有
+ *      .content-inner 的内边距（上 32 / 下 64 / 左右 40）。那几条带也是
+ *      纯背景、看起来就是空白，右键照样没反应。验收脚本在视口右下角
+ *      (1438, 998) 右键直接穿透，elementFromPoint 返回 content-inner。
+ *
+ * 结论是：**「看起来像空白」的区域不等于任何一个容器的盒子**，靠调容器的
+ * 尺寸去追它永远会漏边。改成在 document 上兜底，只排除真正不该响应右键
+ * 的几块：
+ *
+ *   - .row：任务行自己处理右键（不排除的话会同时冒出两个菜单）；
+ *   - .left：左栏是项目树，将来的右键该是项目操作；
+ *   - .detail-slot：详情面板里的输入框，右键要留给系统的复制/粘贴；
+ *   - .ctx-menu：菜单自己身上的右键不该再开一个新菜单；
+ *   - 侧边栏 / 顶部栏：AppShell 的导航区，不属于「工作台的空白」。
+ *
+ * 用事件委托而不是给每块补命中区：工作台里任何一个新加的居中/留白容器
+ * 都不需要再去想「右键有没有覆盖到」，这才是这类需求该有的稳定形态。
+ */
+function onDocumentContextMenu(ev: MouseEvent) {
+  const target = ev.target as HTMLElement | null
+  if (!target) return
+  if (target.closest('.row, .left, .detail-slot, .ctx-menu, .sidebar, .topbar')) return
+  /* 只接管落在主内容区里的右键。侧边栏、导航这些已经排除了，
+     剩下的用 .content 兜一层，免得将来壳层加东西时被误接管。 */
+  if (!target.closest('.content')) return
+  ev.preventDefault()
+  menu.value = { kind: 'blank', x: ev.clientX, y: ev.clientY, task: null }
+}
+
+function closeMenu() {
+  menu.value = { kind: 'blank', x: 0, y: 0, task: null }
+}
+
+/* 任务菜单的项目随任务状态变化：已完成的没有「完成」，已取消的也没有；
+   而「重新打开」只对已结束的任务出现。把不能做的操作禁掉而不是隐藏，
+   会让菜单在每一条上都不一样长——用户每次右键都要重新找位置。 */
+const taskMenuItems = computed<MenuItem[]>(() => {
+  const t = menu.value.task
+  if (!t) return []
+  const done = !isOpen(t.status)
+  const items: MenuItem[] = [
+    // 「编辑」放在第一项：右键之后最常想做的就是改它。
+    { key: 'edit', label: '编辑详情…', hint: 'Enter' },
+  ]
+  if (done) {
+    items.push({ key: 'reopen', label: '重新打开' })
+  } else {
+    items.push({ key: 'complete', label: '标记完成' })
+    items.push({ key: 'cancel', label: '取消任务', divider: true })
+  }
+
+  items.push({ key: 'priority-2', label: '优先级：紧急', divider: true, disabled: t.priority === 2 })
+  items.push({ key: 'priority-1', label: '优先级：重要', disabled: t.priority === 1 })
+  items.push({ key: 'priority-0', label: '优先级：普通', disabled: t.priority === 0 })
+
+  items.push({ key: 'copy', label: '复制标题', divider: true })
+  items.push({ key: 'delete', label: '删除任务…', danger: true, divider: true })
+  return items
+})
+
+const blankMenuItems = computed<MenuItem[]>(() => [
+  {
+    key: 'new-task',
+    label: wb.filter.projectId ? '在此项目新建任务' : '新建任务',
+    hint: 'N',
+  },
+  { key: 'refresh', label: '刷新列表', divider: true },
+])
+
+async function onMenuSelect(key: string) {
+  const t = menu.value.task
+  const kind = menu.value.kind
+  closeMenu()
+
+  if (kind === 'blank') {
+    if (key === 'new-task') {
+      // 聚焦已有的快速输入框，而不是另开一个弹窗：这一页本来就有一条
+      // 常驻的「新增任务，回车确定」，再弹一个对话框等于让同一个动作
+      // 有两个形态。
+      quickAddEl.value?.focus()
+      // 输入框可能在视口外（列表很长），滚过去才看得见。
+      document.getElementById('quick-add')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    } else if (key === 'refresh') {
+      await wb.loadTasks()
+    }
+    return
+  }
+
+  if (!t) return
+  switch (key) {
+    case 'edit':
+      selected.value = t
+      break
+    case 'complete':
+      await complete(t)
+      break
+    case 'reopen':
+      await reopen(t)
+      break
+    case 'cancel':
+      await cancelTask(t)
+      break
+    case 'priority-2':
+      await setPriority(t, 2)
+      break
+    case 'priority-1':
+      await setPriority(t, 1)
+      break
+    case 'priority-0':
+      await setPriority(t, 0)
+      break
+    case 'copy':
+      await copyTitle(t)
+      break
+    case 'delete':
+      await removeTask(t)
+      break
+    default:
+      break
+  }
+}
+
+/**
+ * 复制标题。
+ *
+ * navigator.clipboard 在非安全上下文（http + 非 localhost）里不可用，
+ * 而自托管部署经常就是 http 加 IP。这时不能静默失败——用户会以为
+ * 复制成功了，粘贴出来是空的。退回到一个临时 textarea + execCommand。
+ */
+async function copyTitle(t: Task): Promise<void> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(t.title)
+      return
+    }
+    const ta = document.createElement('textarea')
+    ta.value = t.title
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    if (!ok) throw new Error('copy failed')
+  } catch {
+    alert('复制失败，请手动选中标题复制。')
   }
 }
 
@@ -349,7 +615,7 @@ const hasActiveFilter = computed(() => {
           />
         </header>
 
-        <QuickAdd :project-id="wb.filter.projectId" @created="onCreated" />
+        <QuickAdd ref="quickAddEl" :project-id="wb.filter.projectId" @created="onCreated" />
 
         <TaskFilters
           :model-value="wb.filter"
@@ -395,6 +661,7 @@ const hasActiveFilter = computed(() => {
               @complete="complete"
               @reopen="reopen"
               @open="selected = $event"
+              @context="openTaskMenu"
             />
           </TransitionGroup>
         </section>
@@ -410,6 +677,7 @@ const hasActiveFilter = computed(() => {
               @complete="complete"
               @reopen="reopen"
               @open="selected = $event"
+              @context="openTaskMenu"
             />
           </TransitionGroup>
         </section>
@@ -475,6 +743,20 @@ const hasActiveFilter = computed(() => {
           </TaskDetail>
         </div>
       </Teleport>
+
+      <!--
+        右键菜单。整个页面只有这一个实例，任务菜单与空白菜单共用它，
+        靠 kind 切换 items。两处各挂一个的话，同一个时刻可能出现两个
+        菜单（右键任务时冒泡到 .center）。
+      -->
+      <ContextMenu
+        :open="menuOpen"
+        :x="menu.x"
+        :y="menu.y"
+        :items="menu.kind === 'task' ? taskMenuItems : blankMenuItems"
+        @select="onMenuSelect"
+        @close="closeMenu"
+      />
     </div>
   </AppShell>
 </template>
@@ -490,6 +772,19 @@ const hasActiveFilter = computed(() => {
   grid-template-columns: 184px minmax(0, 1fr);
   gap: var(--sp-5);
   align-items: start;
+  /*
+   * 这里**不**用 min-height 去撑满视口。
+   *
+   * 曾经为了让列表下方那片空白能响应右键，给这里写过
+   * `min-height: calc(100vh - ...)`，还补了一个 ::after 去填
+   * .content-inner 的底内边距。两版都只是把死区往边上挪：先漏掉 .center
+   * 之外的部分，再漏掉 .work 之外的内边距，最后在视口右下角
+   * (1438, 998) 照样穿透。
+   *
+   * 根因是「看起来像空白」的区域横跨了多层容器，容器尺寸永远追不全。
+   * 现在右键兜底挂在 document 上（见 onDocumentContextMenu），布局
+   * 不必再为这件事让步，也就不用担心撑高之后 .content 多出滚动条。
+   */
 }
 
 /*

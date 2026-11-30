@@ -30,6 +30,15 @@ const emit = defineEmits<{
   (e: 'reopen', task: Task): void
   (e: 'open', task: Task): void
   (e: 'remove', task: Task): void
+  /**
+   * 右键。
+   *
+   * 只上报「在哪儿右键的」，菜单内容与动作全由父组件决定。
+   * 让行自己拥有一套菜单意味着工作日历、「我的一天」、搜索结果各要
+   * 维护一份；而且不同页面对同一行能做的事本来就不同（比如「我的一天」
+   * 多一个「移出我的一天」）。行只负责把事件递出去是最省事的切法。
+   */
+  (e: 'context', payload: { task: Task; x: number; y: number }): void
 }>()
 
 const wb = useWorkbenchStore()
@@ -68,10 +77,33 @@ function toggle() {
   if (done.value) emit('reopen', props.task)
   else emit('complete', props.task)
 }
+
+/**
+ * 右键。
+ *
+ * 这里**必须 stopPropagation**，不能只 preventDefault。
+ *
+ * 工作台的空白区右键挂在 .work 上（那里是「新建任务」菜单），而任务行
+ * 是它的后代。事件从行冒泡上去时，.work 的处理函数还会再跑一次，
+ * 把任务菜单覆盖成空白菜单——表现是「在任务上右键，弹出的是新建任务」。
+ * 两条逻辑同时生效，最后跑的那个赢。
+ *
+ * 第一版就是只写了 preventDefault，验收脚本报「空白菜单里有任务操作」，
+ * 一开始以为是脚本取错了坐标；实际是行的右键事件冒到了外层。
+ * 用 elementFromPoint 扫出真空白点之后仍然复现，才定位到这里。
+ *
+ * 不做「右键先选中这一行」：右键菜单本身已经用位置表明了它作用于哪一条，
+ * 额外加一层选中态反而让用户以为自己误选了别的任务。
+ */
+function onContextMenu(ev: MouseEvent) {
+  ev.preventDefault()
+  ev.stopPropagation()
+  emit('context', { task: props.task, x: ev.clientX, y: ev.clientY })
+}
 </script>
 
 <template>
-  <div class="row" :class="{ done, canceled, overdue }">
+  <div class="row" :class="{ done, canceled, overdue }" @contextmenu="onContextMenu">
     <button
       class="check"
       type="button"
