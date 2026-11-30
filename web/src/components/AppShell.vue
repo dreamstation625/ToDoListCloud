@@ -462,6 +462,17 @@ async function signOut() {
     position: sticky;
     z-index: 10;
     top: 0;
+    /*
+     * 顶部横条：品牌 + 导航 + 底部账户在一行里排。
+     *
+     * flex-wrap 不能省。这几块的固有宽度加起来约 771px（品牌 190 左右
+     * + 6 个导航 + 通知/设置/备份 + 账户 66 + 退出 26 + 各处 padding），
+     * 窗口窄过这个数时，行内子项既不能压缩（都是 nowrap 的文字/图标）
+     * 也不换行，整条就不肯变窄——实测 720 和 760 宽下
+     * documentElement.scrollWidth 都是 771，于是整页横向滚出一条空白。
+     * 允许换行后，装不下的部分折到第二行，横条自己变高，不会撑破页面。
+     */
+    flex-wrap: wrap;
     flex-direction: row;
     align-items: center;
     gap: var(--sp-2);
@@ -473,9 +484,17 @@ async function signOut() {
     backdrop-filter: blur(12px) saturate(1.4);
   }
 
+  /* 品牌区是唯一「可以被压缩」的一块：产品名太长时允许它先缩，
+     把空间留给导航和账户。min-width: 0 让 flex 子项真正接受收缩，
+     否则它的自动最小尺寸会顶住不缩。 */
   .brand {
     gap: 7px;
     padding: 0;
+    min-width: 0;
+  }
+
+  .lockup {
+    min-width: 0;
   }
 
   .mark {
