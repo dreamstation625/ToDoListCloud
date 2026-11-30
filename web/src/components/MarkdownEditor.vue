@@ -74,6 +74,22 @@ const uploading = ref(0)
 const initError = ref('')
 
 /**
+ * Vditor 是否已经就绪（after 回调跑过）。
+ *
+ * 为什么需要这个状态：Vditor 初始化时要先用 <script> 拉 lute.min.js
+ * 和语言包，这段时间容器是空的——用户看到一块空灰框，敲字没反应，
+ * 会以为按钮点错了。首次访问尤其明显（哪怕服务端已经压过，冷启动
+ * 仍要等一次网络往返 + 解压 + 解析）。
+ *
+ * 所以这里先放一个**可立即输入的纯文本框**占位，编辑器就绪后再交换。
+ * 用户在等待期间敲下的字不会丢：交接时把 textarea 的当前值交给
+ * Vditor。宁可短暂地看到一个朴素文本框，也不要让人对着空框怀疑人生。
+ */
+const ready = ref(false)
+/** 占位文本框里用户已经敲下的内容（Vditor 就绪前的真实输入）。 */
+const pendingText = ref('')
+
+/**
  * 内部写入标记。
  *
  * 自己调 setValue 也会触发 input 回调，如果不加这个标记，
@@ -109,15 +125,31 @@ function destroy() {
   stopObserver()
   vd.value?.destroy()
   vd.value = null
+  ready.value = false
+}
+
+/**
+ * 把占位文本框里的内容交接给 Vditor。
+ *
+ * 只做「textarea 有内容且与初始值不同」这一种情况：用户在等待期间确实
+ * 敲了字，才需要覆盖。否则一定要用传入的 initial——那是服务端的数据，
+ * 不能被一个空的占位框冲掉（这是最容易写错的地方，改错就等于打开一条
+ * 任务就把它的正文清空了）。
+ */
+function handoff(initial: string): string {
+  const typed = pendingText.value
+  if (typed && typed !== initial) return typed
+  return initial
 }
 
 /** 按当前模式重建编辑器。切换模式必须重建，Vditor 不支持原地切。 */
-function build(initial: string) {
+function build(initialRaw: string) {
   if (!host.value) return
   destroy()
   host.value.innerHTML = ''
   initError.value = ''
 
+  const initial = handoff(initialRaw)
   builtTheme = resolveTheme()
 
   const v = new Vditor(host.value, {
@@ -205,6 +237,26 @@ function build(initial: string) {
       vd.value = v
       initError.value = ''
       clearTimeout(bootTimer)
+
+      /*
+       * 交接占位文本框里用户已经敲下的字。
+       *
+       * suppress 必须包住这次 setValue：否则会触发一次 input 回调，
+       * 把值再 emit 出去，外层以为用户改了内容而点亮「未保存」。
+       */
+      if (pendingText.value && pendingText.value !== v.getValue()) {
+        suppress = true
+        try {
+          v.setValue(pendingText.value)
+          emit('update:modelValue', readValue())
+        } finally {
+          suppress = false
+        }
+      }
+
+      // 就绪标志置位后模板才撤掉占位文本框、露出编辑器。
+      ready.value = true
+
       // 初始化完成后再装渲染回调与观察器：lute 是异步加载的，
       // 太早设置会被覆盖。
       installRenderers()
@@ -492,7 +544,29 @@ onBeforeUnmount(() => {
         @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
       />
     </div>
-    <div v-show="!initError" ref="host" class="md-host" />
+
+    <!--
+      就绪前的占位：一个可立即输入的纯文本框，**盖在**编辑器容器上面，
+      而不是把容器藏起来。
+
+      为什么是覆盖而不是替换：Vditor 在初始化时量容器尺寸来排版工具栏
+      和正文区。容器若处在 display:none 里，量到的是 0×0，工具栏会挤成一
+      行图标、正文区高度算错——等它显示出来就是一坨错位的布局。
+      所以容器必须始终可见、始终有尺寸，占位层浮在它上面。
+    -->
+    <div class="body-wrap">
+      <div v-show="!initError" ref="host" class="md-host" />
+
+      <div v-if="!initError && !ready" class="booting">
+        <textarea
+          v-model="pendingText"
+          class="ta"
+          placeholder="正在载入编辑器，可以先写…"
+          aria-label="正文"
+        />
+        <p class="booting-hint">编辑器载入中，敲下的内容不会丢</p>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -614,6 +688,44 @@ onBeforeUnmount(() => {
   --textarea-text-color: var(--text);
   --heading-border-color: var(--text-ghost);
   --blockquote-color: var(--text-muted);
+}
+
+/* 正文区的外层：给了它 position:relative，占位层才能盖在编辑器上。 */
+.body-wrap {
+  position: relative;
+}
+
+/*
+  载入中的占位层。盖在编辑器容器上，背景必须是不透明的——
+  半透明会让底下空容器和它自己的边框透上来，看着像重影。
+*/
+.booting {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-sm);
+}
+
+/* 占位文本框直接铺满，视觉上就是「已经在写」而不是「在等」 */
+.booting .ta {
+  flex: 1;
+  min-height: 0;
+  border-color: transparent;
+  background: var(--bg-elevated);
+  resize: none;
+}
+
+.booting-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  margin: 0;
+  color: var(--text-ghost);
+  font-size: var(--fs-2xs);
+  pointer-events: none;
 }
 
 /*
