@@ -362,6 +362,14 @@ export interface CalendarResult {
   items: CalendarCell[]
   /** 窗口时区下的今天，用于高亮。 */
   today: string
+  /**
+   * 窗口内条目多到撞上查询上限，items 只是一部分。
+   *
+   * 只在撞上限时出现（服务端 optempty）。日历扩到半年后，窗口里的条目
+   * 比一周时多两个数量级，撞上限却不出声的表现是「某几个月的格子空着」，
+   * 看着像那段时间真没安排——必须让界面明说。
+   */
+  truncated?: boolean
 }
 
 /** 日程。全天用 date 字段，定时用 at 字段，两组互斥。 */

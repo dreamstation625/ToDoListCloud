@@ -171,7 +171,22 @@ type calendarResult struct {
 	Items []calendarCell `json:"items"`
 	// Today 是窗口时区下的今天，前端用来高亮，也用来判断「已过期」。
 	Today string `json:"today"`
+
+	// Truncated 表示窗口内的条目多到撞上了查询上限，返回的只是前若干条。
+	//
+	// 为什么要显式告诉前端：日历从「一周」扩到「半年」之后，窗口里的条目
+	// 数量差了两个数量级。撞上上限时如果不作声，表现就是「某几个月的格子
+	// 空着」——用户会以为那段时间真的没安排任务，而不是数据被截了。
+	// 这种「看起来正常」的错误比报错难查得多，所以宁可多说一句。
+	Truncated bool `json:"truncated,omitempty"`
 }
+
+// calendarWindowTaskLimit 是日历一次能取的任务上限。
+//
+// 取 2000 而不是沿用列表的 200：半年的窗口里堆几百条任务是常态，
+// 拿列表上限去截窗口查询会让日历静默丢条目。这个数与 task.maxWindowLimit
+// 对齐，取更大的值没有意义——store 会在那里再夹一次。
+const calendarWindowTaskLimit = 2000
 
 // handleCalendar 返回日期窗口内的任务与日程。
 //
@@ -210,7 +225,7 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 		IncludeSub: q.Get("includeSubprojects") == "true",
 		From:       from,
 		To:         to,
-		Limit:      200,
+		Limit:      calendarWindowTaskLimit,
 	})
 	if err != nil {
 		apierr.Write(w, err)
@@ -218,6 +233,11 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, t := range tasks {
 		out.Items = append(out.Items, taskToCell(t, loc))
+	}
+	// 拿满即视为可能有截断。这里只能「可能」：正好 2000 条时多报一次
+	// 提示，比漏报一次要好——前者只是多一句话，后者是看不见的缺数据。
+	if len(tasks) >= calendarWindowTaskLimit {
+		out.Truncated = true
 	}
 
 	// ---- 日程 ----

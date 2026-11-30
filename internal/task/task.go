@@ -874,6 +874,18 @@ type ListFilter struct {
 const (
 	defaultLimit = 50
 	maxLimit     = 200
+
+	// maxWindowLimit 是「窗口查询」的独立上限，比列表的 maxLimit 宽一个量级。
+	//
+	// 两者要分开是因为语义不同：列表查询的分页是正常形态，把上限压到 200
+	// 是在逼调用方翻页；而窗口查询根本不分页——日历一次要一整个时间窗口，
+	// 窗口里漏一天的内容，用户看到的就是「那天凭空没任务」，而且没有任何
+	// 提示可以让他察觉。三个月到半年的窗口里堆到几百条任务是很正常的量级，
+	// 拿列表的上限去截它，等于给日历埋一个静默丢数据的坑。
+	//
+	// 不直接把 maxLimit 调大的原因：那会让 /tasks 这类列表也能一次拉 2000 条，
+	// 分页约束形同虚设。上限该跟着「这个接口的调用形态」走，不是全局一个数。
+	maxWindowLimit = 2000
 )
 
 // ListResult 是分页结果。
@@ -1075,8 +1087,8 @@ func (s *Store) InWindow(q WindowQuery) ([]Task, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	if limit > maxLimit {
-		limit = maxLimit
+	if limit > maxWindowLimit {
+		limit = maxWindowLimit
 	}
 
 	fromSec := q.From.UTC().Unix()

@@ -1,22 +1,24 @@
 <script setup lang="ts">
 /**
- * 日历周视图。
+ * 日历。
  *
- * 为什么先做周视图而不是月视图：
- *   周视图才能容纳「定时日程」——会议有具体钟点，月视图的格子里塞不下
- *   一条 14:00 的会议还要保持可读。而任务只关心「落哪一天」，
- *   放在月视图里也不会有更多信息。所以周视图是信息密度最高、
- *   也最贴合「安排这周做什么」这个真实动作的形态。
+ * 三种跨度：周（7 天连续网格）、1 个月、近三个月、近半年。
  *
- * 布局取舍：7 列固定，每列顶上一个不可滚动的日期头，下面是可滚动的
- * 内容区。这样长列表在列内部滚动，日期头始终可见——否则滚到周三的
- * 午后时，你已经不知道自己看的是哪一天了。
+ * 为什么周视图和月视图是两套渲染而不是「同一套网格换个长度」：
+ *   周视图的核心是小时轴——会议有具体钟点，要能看出「周三下午三点有个会」，
+ *   这需要一列 24 小时、可滚动的时间尺。月视图的核心是「这个月大致什么
+ *   节奏」，一格只有一百多像素宽，画不下 24 小时刻度，只能把定时条目缩成
+ *   一条带钟点的小字。两者信息形态不同，硬用一套代码必然有一边将就。
+ *   分开之后各自都能把注释和取舍写清楚，代价是两段模板，可接受。
  *
- * 排布的关键口径：
- *   全天条目（任务与全天日程）按服务端算好的 startDateLocal /
- *   endDateLocal 落在格子里，跨日的会在覆盖的每一天都出现一次。
- *   定时日程按 startAt 按窗口时区换算出钟点，放在小时轴上。
- *   两者不混排——混排会让「这天有没有空」变得读不出来。
+ * 跨度口径（用户确认过的两条）：
+ *   1. 「1 个月 / 近三个月 / 近半年」= 连续的月格子，7 列一周纵向排开。
+ *   2. 起点按自然月对齐：从「窗口最后一该包含的月份」的 1 号起算。
+ *      「近三个月」= 本月 + 前两个月，「近半年」= 本月 + 前五个月。
+ *      这样切换跨度时今天始终在视野内，跨月滚动也切在月边界上。
+ *
+ * 周视图保留而不是被月视图取代：需求文档第 198 行写的是「月视图、周视图」
+ * 两者都要，而代码里一直只有周视图。这次是把缺的那一半补上，不是替换。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import AppShell from '@/components/AppShell.vue'
@@ -24,13 +26,14 @@ import { ApiError } from '@/lib/api'
 import {
   addDays,
   dateRange,
+  daysBetween,
   formatCompact,
   formatLocalDate,
   localDateOf,
-  daysBetween,
   shiftInstant,
   todayIn,
   weekdayLabel,
+  weekdayOf,
 } from '@/lib/datetime'
 import {
   createEvent,
@@ -43,10 +46,37 @@ import { useWorkbenchStore } from '@/stores/workbench'
 
 const wb = useWorkbenchStore()
 
-/* --------------------------------- 状态 --------------------------------- */
+/* --------------------------------- 跨度 --------------------------------- */
 
-/** 任意一天，用来定位「这一周」。存的是周一。 */
+/**
+ * 视图跨度。
+ *
+ * 用「月数」而不是「天数」作为单位，因为起点口径是自然月对齐：
+ * 0 表示周视图，1/3/6 表示含本月在内的连续几个月。月长不同（28~31 天）
+ * 由 calendarMonths 自己按真实月份算，不在这里折成天数。
+ */
+type Span = 0 | 1 | 3 | 6
+
+const SPANS: { value: Span; label: string }[] = [
+  { value: 0, label: '周' },
+  { value: 1, label: '1 个月' },
+  { value: 3, label: '近三个月' },
+  { value: 6, label: '近半年' },
+]
+
+const span = ref<Span>(0)
+
+/** 周视图：任意一天，用来定位「这一周」。存的是周一。 */
 const weekStart = ref(mondayOf(todayIn(wb.timeZone)))
+
+/**
+ * 月视图：窗口第一个月的 1 号（YYYY-MM-01）。
+ *
+ * 存月份第一天而不是「某个月份序号」，是为了让取数区间、格子生成、
+ * 标题格式化三处都用同一个字符串，省掉处处拼接月号。
+ */
+const anchorMonth = ref(monthStartOf(todayIn(wb.timeZone)))
+
 const loading = ref(false)
 const err = ref('')
 const data = ref<CalendarResult | null>(null)
@@ -56,7 +86,72 @@ const HOUR_H = 48
 const DAY_START = 0
 const DAY_END = 24
 
-const days = computed(() => dateRange(weekStart.value, 7))
+/**
+ * 月视图每个月的格子。
+ *
+ * 补格是月视图必须的：2026 年 11 月 1 号是周日，不补的话第一行只有一格，
+ * 星期几和列就对不上了。补齐到整周（周一起）之后，任何时候看「第三列」
+ * 都知道是星期三。
+ */
+interface MonthBlock {
+  key: string
+  /** 「2026 年 11 月」 */
+  label: string
+  /** 这个月的 1 号，用来判断一格属于本月还是补出来的邻月。 */
+  first: string
+  /** 这个月最后一天。 */
+  last: string
+  /** 整周对齐后的格子，长度是 7 的倍数，可能跨到前后月。 */
+  cells: string[]
+}
+
+const monthBlocks = computed<MonthBlock[]>(() => {
+  if (span.value === 0) return []
+  const out: MonthBlock[] = []
+  let first = anchorMonth.value
+  for (let i = 0; i < span.value; i++) {
+    const last = monthEndOf(first)
+    /* 往前补到周一、往后补到周日。
+       往后补的天数是 (7 - weekdayOf(last)) % 7：last 是周日时补 0 天，
+       是周一时补 6 天。不写成「6 - weekdayOf」是因为周日要为 0 而不是 6。 */
+    const gridStart = mondayOf(first)
+    const tail = (7 - weekdayOf(last)) % 7
+    out.push({
+      key: first,
+      label: `${first.slice(0, 4)} 年 ${Number(first.slice(5, 7))} 月`,
+      first,
+      last,
+      cells: dateRange(gridStart, daysBetween(gridStart, last) + 1 + tail),
+    })
+    first = addDays(last, 1)
+  }
+  return out
+})
+
+/**
+ * 取数窗口的起止。左闭右开。
+ *
+ * 月视图的边界必须跟着**格子**走，不能按「月的 1 号到月底」算：
+ * 末尾那个月往后补了几天邻月格子，那些格子如果在取数窗口之外，
+ * 就会显示成空白——看着像「下个月开头没安排」，其实是没取到。
+ */
+const windowStart = computed(() =>
+  span.value === 0 ? weekStart.value : (monthBlocks.value[0]?.cells[0] ?? anchorMonth.value),
+)
+
+const windowEnd = computed(() => {
+  if (span.value === 0) return addDays(weekStart.value, 7)
+  const blocks = monthBlocks.value
+  const lastBlock = blocks[blocks.length - 1]
+  if (!lastBlock) return addDays(anchorMonth.value, 1)
+  return addDays(lastBlock.cells[lastBlock.cells.length - 1], 1)
+})
+
+/** 窗口内逐日的日历日列表。取数与判定都以它为准。 */
+const days = computed(() =>
+  dateRange(windowStart.value, daysBetween(windowStart.value, windowEnd.value)),
+)
+
 const today = computed(() => todayIn(wb.timeZone))
 const nowY = ref(0)
 
@@ -67,8 +162,8 @@ async function load() {
   err.value = ''
   try {
     data.value = await getCalendar({
-      from: weekStart.value,
-      to: addDays(weekStart.value, 7),
+      from: windowStart.value,
+      to: windowEnd.value,
       timeZone: wb.timeZone,
       projectId: wb.filter.projectId || undefined,
       includeSubprojects: true,
@@ -103,7 +198,68 @@ onMounted(async () => {
   await load()
 })
 
-watch([weekStart, () => wb.filter.projectId], () => void load())
+/*
+ * 必须同时监听 windowEnd。
+ *
+ * 只监听 windowStart 会漏掉一种切跨度：从「1 个月」切到「近三个月」时，
+ * 两者第一个月是同一个月，windowStart 一点没变，而 windowEnd 往后延了
+ * 两个月。只盯起点的话不会重新取数，后面几个月渲染出来就是空的——
+ * 而且格子在、表头也在，看着像「那几个月真没安排」，不是像报错。
+ *
+ * 这个坑第一版就踩了，是验收脚本里「切到近三个月 → 3 个月块」这条断言
+ * 通过才暴露出来的：断言查的是月块数量，而月块是本地算的、不看数据，
+ * 于是它通过了。所以后来补了「切跨度后新月份里有数据」的断言。
+ */
+watch([windowStart, windowEnd, () => wb.filter.projectId], () => void load())
+
+/* ------------------------------- 跨度切换 ------------------------------- */
+
+/**
+ * 切跨度时保持「定位点」不动。
+ *
+ * 周视图之间切要保住周一，周视图和月视图之间切要保住月份。两者是两套
+ * 坐标，所以按目标跨度分别换算，不能只清空其一——用户从「2026 年 3 月」
+ * 切到周视图，落回今天那一周会让人彻底失去方位。
+ *
+ * 进月视图时锚点要用「含本月的窗口起点」而不是「本月」：
+ * 窗口口径是「本月往前 n-1 个月」，这样才能保证切过去的当下今天在视野里。
+ * 直接用本月当锚点，切到「近半年」就变成「本月起往后半年」，今天挤在最
+ * 顶上，和「近」的意思正好相反。
+ */
+function setSpan(next: Span): void {
+  if (span.value === next) return
+  if (next === 0) {
+    // 从月视图进周视图：跳到「窗口第一天所在的那一周」。
+    weekStart.value = mondayOf(windowStart.value)
+  } else {
+    // 从周视图进月视图：以当前周所在月为「含今天的那一月」，往前铺开。
+    anchorMonth.value = addMonths(monthStartOf(weekStart.value), -(next - 1))
+  }
+  span.value = next
+}
+
+/** 往前/后翻一屏。周视图翻 7 天，月视图翻对应月数。 */
+function shift(n: number): void {
+  if (span.value === 0) {
+    weekStart.value = addDays(weekStart.value, n * 7)
+    return
+  }
+  /* 月视图按「整月」平移，不是按天数。
+     月长 28~31 天不等，用「减 n*30 天」去翻会让锚点逐月漂，
+     翻个十几屏之后月份就对不上了。 */
+  anchorMonth.value = addMonths(anchorMonth.value, n * span.value)
+}
+
+function gotoNow(): void {
+  if (span.value === 0) {
+    weekStart.value = mondayOf(todayIn(wb.timeZone))
+  } else {
+    /* 月视图回到「含今天的那个窗口」。
+       窗口是「本月往前 n 个月」，所以锚点应该是今天再往前 n-1 个月，
+       这样今天正好落在窗口最后一个月里，而不是第一个月。 */
+    anchorMonth.value = addMonths(monthStartOf(todayIn(wb.timeZone)), -(span.value - 1))
+  }
+}
 
 /* ------------------------------- 条目归一 ------------------------------- */
 
@@ -411,20 +567,38 @@ async function removeEvent(slot: Slot) {
   }
 }
 
-function shiftWeek(n: number) {
-  weekStart.value = addDays(weekStart.value, n * 7)
-}
-
-function gotoThisWeek() {
-  weekStart.value = mondayOf(todayIn(wb.timeZone))
-}
-
 /** 该日期所在周的周一。 */
 function mondayOf(date: string): string {
-  const w = weekdayLabel(date)
-  const idx = ['日', '一', '二', '三', '四', '五', '六'].indexOf(w)
-  // 周一 = 1。周日（0）要回退 6 天，其余回退 idx-1 天。
-  return addDays(date, idx === 0 ? -6 : 1 - idx)
+  // weekdayOf 返回 0=周日 … 6=周六。周一要回退 6 天，其余回退 n-1 天。
+  const n = weekdayOf(date)
+  return addDays(date, n === 0 ? -6 : 1 - n)
+}
+
+/** 该日期所在月的 1 号。 */
+function monthStartOf(date: string): string {
+  return `${date.slice(0, 7)}-01`
+}
+
+/** 该日期所在月的最后一天。 */
+function monthEndOf(date: string): string {
+  const y = Number(date.slice(0, 4))
+  const m = Number(date.slice(5, 7))
+  // 下个月 1 号减一天，靠 Date 自己处理 28/29/30/31 与闰年。
+  // 用 Date.UTC 而不是本地构造：这里只做日历日算术，不该受浏览器时区影响。
+  const nextMonth = new Date(Date.UTC(y, m, 1))
+  const pad = (v: number) => String(v).padStart(2, '0')
+  const last = new Date(nextMonth.getTime() - 86400000)
+  return `${last.getUTCFullYear()}-${pad(last.getUTCMonth() + 1)}-${pad(last.getUTCDate())}`
+}
+
+/** 月份平移 n 个月，返回那个月的 1 号。n 可为负。 */
+function addMonths(monthFirst: string, n: number): string {
+  const y = Number(monthFirst.slice(0, 4))
+  const m = Number(monthFirst.slice(5, 7)) - 1
+  // Date.UTC 的月份溢出会自动进位，不必自己算进位与借位。
+  const d = new Date(Date.UTC(y, m + n, 1))
+  const pad = (v: number) => String(v).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-01`
 }
 
 /* ------------------------------- 展示辅助 ------------------------------- */
@@ -446,11 +620,33 @@ function hourLabel(h: number): string {
   return `${h}:00`
 }
 
-const weekLabel = computed(() => {
-  const d = days.value
-  if (!d.length) return ''
-  const end = d[d.length - 1]
-  return `${formatLocalDate(d[0], true)} – ${formatLocalDate(end)}`
+/**
+ * 标题。
+ *
+ * 周视图写完整区间（「2026 年 11 月 24 日 – 11 月 30 日」），让用户一眼知道
+ * 边界；月视图只写到月（「2026 年 9 月 – 11 月」）——半年的跨度把六个日期
+ * 列在标题里没有信息量，反而把真正该突出的「哪几个月」淹掉了。
+ */
+const rangeLabel = computed(() => {
+  if (span.value === 0) {
+    const d = days.value
+    if (!d.length) return ''
+    return `${formatLocalDate(d[0], true)} – ${formatLocalDate(d[d.length - 1])}`
+  }
+  const blocks = monthBlocks.value
+  if (!blocks.length) return ''
+  const head = blocks[0]
+  const tail = blocks[blocks.length - 1]
+  const headYear = head.first.slice(0, 4)
+  const headMonth = Number(head.first.slice(5, 7))
+  if (blocks.length === 1) return `${headYear} 年 ${headMonth} 月`
+  const tailYear = tail.first.slice(0, 4)
+  const tailMonth = Number(tail.first.slice(5, 7))
+  // 跨年时两端都带年份，否则「12 月 – 2 月」会让人以为中间跳过了 1 月。
+  if (headYear !== tailYear) {
+    return `${headYear} 年 ${headMonth} 月 – ${tailYear} 年 ${tailMonth} 月`
+  }
+  return `${headYear} 年 ${headMonth} 月 – ${tailMonth} 月`
 })
 
 const projectName = computed(() => {
@@ -475,6 +671,60 @@ function partMark(slot: Slot): string {
   if (slot.partIndex === slot.partTotal - 1) return '止'
   return '续'
 }
+
+/* ------------------------------- 月视图辅助 ------------------------------ */
+
+/** 月网格的星期表头。周一起。 */
+const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
+
+/**
+ * 月视图一格最多显示几条。
+ *
+ * 定 3 而不是按格子高度算：格子在 1280 宽下约 150px，一条 pill 约 18px，
+ * 加上顶部日期与内边距正好放三条。放四条会把格子撑得比同行其他格高，
+ * 一行里出现高低不齐的格子。宁可挤成「还有 N 条」。
+ */
+const MAX_CELL_ITEMS = 3
+
+/**
+ * 哪一格被展开了。只记一个日期，不维护 Set：
+ * 展开是「我要看清楚这一天」的一次性动作，同时展开多格回到原来那团
+ * 挤在一起的观感，没有意义。
+ */
+const expandedDate = ref('')
+
+function toggleExpand(date: string): void {
+  expandedDate.value = expandedDate.value === date ? '' : date
+}
+
+/** 这一格要显示的条目，已按展开状态与上限裁剪。 */
+function cellSlots(date: string): Slot[] {
+  const all = slotsFor(date)
+  if (expandedDate.value === date) return all
+  return all.slice(0, MAX_CELL_ITEMS)
+}
+
+/** 这一格被折起来了多少条。 */
+function hiddenCount(date: string): number {
+  if (expandedDate.value === date) return 0
+  return Math.max(0, slotsFor(date).length - MAX_CELL_ITEMS)
+}
+
+/** 定时条目的 `HH:MM` 前缀。全天条目没有钟点。 */
+function timeLabel(slot: Slot): string {
+  const h = slot.startHour
+  if (h === null) return ''
+  const hour = Math.floor(h)
+  const minute = Math.round((h % 1) * 60)
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+}
+
+/** pill 的 title 提示：带上钟点区间，格子里的信息不够时靠它补。 */
+function pillTitle(slot: Slot): string {
+  const t = timeLabel(slot)
+  if (!t) return slot.title
+  return `${slot.title}（${t}–${timeLabel({ ...slot, startHour: slot.endHour })}）`
+}
 </script>
 
 <template>
@@ -483,20 +733,47 @@ function partMark(slot: Slot): string {
       <header class="head">
         <div>
           <p class="eyebrow">日历{{ projectName ? ` · ${projectName}` : '' }}</p>
-          <h1 class="display">{{ weekLabel }}</h1>
+          <h1 class="display">{{ rangeLabel }}</h1>
         </div>
         <div class="head-tools">
-          <button class="btn btn-ghost sm" type="button" @click="shiftWeek(-1)">上一周</button>
-          <button class="btn btn-ghost sm" type="button" @click="gotoThisWeek">本周</button>
-          <button class="btn btn-ghost sm" type="button" @click="shiftWeek(1)">下一周</button>
+          <!-- 跨度切换。放在翻页按钮左边：先决定「看多长」，再决定「翻到哪」，
+               这个是用户实际的思考顺序。 -->
+          <div class="seg" role="group" aria-label="时间跨度">
+            <button
+              v-for="s in SPANS"
+              :key="s.value"
+              type="button"
+              class="seg-btn"
+              :class="{ on: span === s.value }"
+              @click="setSpan(s.value)"
+            >
+              {{ s.label }}
+            </button>
+          </div>
+          <button class="btn btn-ghost sm" type="button" @click="shift(-1)">
+            {{ span === 0 ? '上一周' : '往前' }}
+          </button>
+          <button class="btn btn-ghost sm" type="button" @click="gotoNow">
+            {{ span === 0 ? '本周' : '回到本月' }}
+          </button>
+          <button class="btn btn-ghost sm" type="button" @click="shift(1)">
+            {{ span === 0 ? '下一周' : '往后' }}
+          </button>
         </div>
       </header>
 
       <p v-if="err" class="alert alert-error">{{ err }}</p>
 
+      <!-- 条目撞上查询上限时的提示。见 CalendarResult.truncated 的说明：
+           不说的话表现就是「某几个月的格子空着」，会被误读成没安排。 -->
+      <p v-if="data?.truncated" class="alert alert-warn">
+        这段时间的条目太多，只显示了前面一部分。缩小跨度或按项目筛选可以看到全部。
+      </p>
+
       <div v-if="loading && !data" class="week-skeleton skeleton" aria-hidden="true" />
 
-      <div v-else-if="data" class="week">
+      <!-- ============================ 周视图 ============================ -->
+      <div v-else-if="data && span === 0" class="week">
         <!-- 表头：星期 + 日期。今天用玉色标记，靠颜色而不是加粗边框，
              一屏七个格子里边框太多会显得脏。 -->
         <div class="week-head">
@@ -609,6 +886,92 @@ function partMark(slot: Slot): string {
         </p>
       </div>
 
+      <!-- ============================ 月视图 ============================ -->
+      <!--
+        每个月一块，块内 7 列。为什么按「月」分块而不是把所有格子连成一片：
+        三个月的连续网格会变成 13 行没有分隔的格子，滚动时完全失去「现在是
+        哪个月」的方位感。按月断开、每月重复一次星期表头，代价是几十像素的
+        表头，换来的是随时知道自己在看哪个月。
+      -->
+      <div v-else-if="data" class="months">
+        <section v-for="block in monthBlocks" :key="block.key" class="month-block">
+          <header class="month-head">
+            <h2 class="month-title">{{ block.label }}</h2>
+            <button
+              class="mon-add"
+              type="button"
+              :title="`在 ${block.label} 加一条日程`"
+              @click="openComposer(block.first, true)"
+            >
+              + 新建
+            </button>
+          </header>
+
+          <div class="month-grid">
+            <div v-for="w in WEEKDAYS" :key="`${block.key}-w-${w}`" class="wd-cell">{{ w }}</div>
+
+            <div
+              v-for="d in block.cells"
+              :key="`${block.key}-${d}`"
+              class="mc"
+              :class="{
+                today: d === today,
+                dim: d < block.first || d > block.last,
+              }"
+              :data-date="d"
+              @dblclick="openComposer(d, true)"
+            >
+              <div class="mc-top">
+                <span class="mc-num">{{ Number(d.slice(8, 10)) }}</span>
+                <button
+                  class="mc-add"
+                  type="button"
+                  title="在这天加一条日程"
+                  @click.stop="openComposer(d, true)"
+                >
+                  +
+                </button>
+              </div>
+
+              <!--
+                一格最多显示 MAX_CELL_ITEMS 条，多出来的折成「还有 N 条」。
+                不做逐条滚动：一百多像素宽的格子里嵌一个滚动区，滚轮会先被
+                格子吃掉，整页就滚不动了。点「还有 N 条」把这一格展开。
+              -->
+              <div class="mc-items">
+                <div
+                  v-for="slot in cellSlots(d)"
+                  :key="slot.key"
+                  class="pill"
+                  :class="[cellClass(slot.cell), { dragging: drag && drag.id === slot.cell.id }]"
+                  :title="pillTitle(slot)"
+                  @pointerdown="onEventDown($event, slot, d)"
+                >
+                  <span v-if="slot.startHour !== null" class="pill-time">{{ timeLabel(slot) }}</span>
+                  <span class="item-text">{{ slot.title }}</span>
+                </div>
+                <button
+                  v-if="hiddenCount(d) > 0"
+                  class="more-in-cell"
+                  type="button"
+                  @click.stop="toggleExpand(d)"
+                >
+                  还有 {{ hiddenCount(d) }} 条
+                </button>
+                <button
+                  v-else-if="expandedDate === d && cellSlots(d).length > MAX_CELL_ITEMS"
+                  class="more-in-cell"
+                  type="button"
+                  @click.stop="toggleExpand(d)"
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
       <!-- 新建日程的浮层。做成内联卡片而不是模态框：新建日程是轻动作，
            弹一个遮罩会打断「扫一眼这一周」的节奏。 -->
       <Transition name="composer">
@@ -681,7 +1044,42 @@ h1 {
 
 .head-tools {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-2);
+}
+
+/* 跨度切换与甘特图里的一致，同一套控件在不同页面不该长得不一样。 */
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.seg-btn {
+  padding: 4px 10px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.seg-btn:hover:not(.on) {
+  color: var(--text);
+}
+
+.seg-btn.on {
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+  color: var(--text);
+  font-weight: 550;
 }
 
 .sm {
@@ -1045,6 +1443,266 @@ h1 {
   text-align: center;
 }
 
+/* -------------------------------- 月视图 -------------------------------- */
+
+/*
+ * 月视图与周视图共用 .item / .event 那套配色（见「条目」一节），
+ * 因为一条日程在两种视图里应该是同一种颜色，否则用户要重新学一遍。
+ * 这里的 .pill 只改尺寸，不改色系。
+ */
+
+.months {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+
+.month-block {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+}
+
+.month-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 10px var(--sp-4);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.month-title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* 新建按钮常驻但很轻：月视图里没有周视图那种「悬停某列才出加号」的
+   精确目标，一整月只有一个入口更合理。 */
+.mon-add {
+  padding: 3px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.mon-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 7 列等宽，表头一行 + 若干周。gap 用 0、靠边框画网格：
+   用 gap 分隔的话格子的背景色块之间会有缝隙，看起来像一排独立的卡片，
+   而不是一个连续的月历。 */
+.month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.wd-cell {
+  padding: 6px 8px;
+  background: var(--bg-subtle);
+  border-left: 1px solid var(--hairline);
+  color: var(--text-faint);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.wd-cell:first-child {
+  border-left: none;
+}
+
+.mc {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* 最小高度保证空白格也是一块可点区域，否则「双击新建」在没任务的
+     那几天点不到。120px 在 1280 宽下约能放三条 pill。 */
+  min-height: 120px;
+  padding: 4px 4px 6px;
+  border-top: 1px solid var(--hairline);
+  border-left: 1px solid var(--hairline);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+/* 每行第一格去掉左边框：否则整块左边会多出一条悬空的线，
+   与 .month-block 的边框叠在一起变成双线。 */
+.mc:nth-child(7n + 8) {
+  border-left: none;
+}
+
+.mc:hover {
+  background: hsl(220 14% 13% / 1.6%);
+}
+
+/* 补出来的邻月格子：日期数字淡化、背景略沉。
+   不能直接隐藏——留白会让那一格变成「点不到的空洞」，
+   而用户其实可以在这天排日程。 */
+.mc.dim {
+  background: hsl(220 14% 13% / 1.2%);
+}
+
+.mc.dim .mc-num {
+  color: var(--text-ghost);
+}
+
+.mc.dim .pill {
+  opacity: 0.62;
+}
+
+/* 今天：整格淡玉底 + 日期数字用玉色。不加粗边框——一屏几十个格子里
+   出现一个粗框会非常跳，而这里要的只是「一眼能找到我在这」。 */
+.mc.today {
+  background: var(--accent-softer);
+}
+
+.mc.today .mc-num {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.mc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  min-height: 18px;
+}
+
+.mc-num {
+  padding-left: 2px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-add {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-xs);
+  color: var(--text-ghost);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+}
+
+.mc:hover .mc-add {
+  opacity: 1;
+}
+
+.mc-add:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mc-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* 月视图里的一条。比周视图的 .item 更紧凑：一格里要放三条，
+   每条只能是「色条 + 文字」的密度，去掉内边距与圆角的大弧度。 */
+.pill {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 1px 4px;
+  overflow: hidden;
+  background: hsl(220 14% 13% / 3.5%);
+  border-left: 2px solid var(--text-ghost);
+  border-radius: 2px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    filter var(--dur-fast) var(--ease);
+}
+
+.pill:hover {
+  background: hsl(220 14% 13% / 7%);
+}
+
+.pill.task.done,
+.pill.task.canceled {
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+
+.pill.task.conflict {
+  border-left-color: var(--danger);
+  color: var(--danger);
+}
+
+.pill.event {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+  color: var(--accent);
+}
+
+.pill.virtual {
+  background: transparent;
+  border-left: 2px dashed var(--accent);
+  color: var(--accent);
+  font-style: italic;
+  opacity: 0.78;
+}
+
+.pill.dragging {
+  z-index: 5;
+  box-shadow: var(--shadow-md);
+  cursor: grabbing;
+}
+
+.pill-time {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill.event .pill-time {
+  color: inherit;
+  opacity: 0.75;
+}
+
+/* 折起来的入口。做成一个小按钮而不是一行文字：它在格子里是唯一的
+   可点击目标，得看得出能点。 */
+.more-in-cell {
+  padding: 0 4px;
+  background: transparent;
+  border: none;
+  border-radius: 2px;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.more-in-cell:hover {
+  background: var(--bg-sunken);
+  color: var(--accent);
+}
+
 /* ------------------------------- 新建浮层 ------------------------------- */
 
 .composer {
@@ -1163,11 +1821,80 @@ h1 {
   .gutter-label {
     font-size: 8.5px;
   }
+
+  .mc {
+    min-height: 96px;
+    padding: 3px 2px 4px;
+  }
+
+  .pill {
+    padding: 1px 2px;
+    font-size: 9.5px;
+  }
+
+  /* 窄屏不显示钟点前缀：一格里连「14:00 + 标题」都放不下，
+     挤出来的是两个都被截断的碎片。钟点保留在 title 提示里。 */
+  .pill-time {
+    display: none;
+  }
 }
 
 @media (max-width: 640px) {
   .composer {
     max-width: none;
+  }
+
+  /*
+   * 手机上仍然要 7 列铺满，不能给固定列宽 + 横向滚动。
+   *
+   * 第一版写的是 `repeat(7, 56px)` + overflow-x: auto，量出来 356px 的容器里
+   * 要放 392px 的内容，最后一列右边界到 409——超出 390 的视口。它确实能滚，
+   * 但没有任何滚动提示，用户看到的是一张「右边少了一列」的月历，而不是
+   * 「可以往右滑」的月历。而且 doc.scrollWidth 仍然等于 390（内容裁在容器
+   * 里），所以「无横向溢出」的断言照样通过，抓不到这个。
+   *
+   * 月历的价值就在「一眼看完整月」，少一列等于废掉这个价值。
+   * 铺满之后每格约 50px，日期数字放得下，条目文字会截断——
+   * 完整标题在 title 提示里，这个取舍比「看不见周日」划算。
+   */
+  .month-grid {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    overflow-x: visible;
+  }
+
+  .mc {
+    min-height: 78px;
+    padding: 3px 1px 4px;
+  }
+
+  .wd-cell {
+    padding: 5px 1px;
+  }
+
+  .mc-num {
+    padding-left: 1px;
+    font-size: 10px;
+  }
+
+  .mc-add {
+    width: 14px;
+    height: 14px;
+    font-size: 11px;
+  }
+
+  .pill {
+    gap: 2px;
+    padding: 1px 2px;
+    font-size: 9px;
+  }
+
+  .more-in-cell {
+    padding: 0 1px;
+    font-size: 9px;
+  }
+
+  .month-head {
+    padding: 8px var(--sp-3);
   }
 }
 </style>
