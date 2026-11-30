@@ -2,6 +2,9 @@
 /bin/
 /build/
 /dist/
+# 本地打测试包用的输出目录（./build.sh ... DIST_DIR=release）。
+# 单个包 7MB 左右，一旦误提交就很难从历史里清掉。
+/release/
 /todolistcloud
 /todolistcloud.exe
 *.test

@@ -41,20 +41,18 @@ else
   cp "$BIN" "$STAGE/todolistcloud"
   chmod 0755 "$STAGE/todolistcloud"
 
-  # 确认执行位真的落到了文件上。
+  # 这里**不再因「拿不到执行位」而告警**。
   #
-  # 这条在 Windows 上**必然**报警：NTFS 经 Git Bash 的 POSIX 模拟层不保存
-  # 执行位，chmod 返回成功但 stat 仍报 0644。后果是打出来的 tar.gz 里
-  # 那个成员就是 0644，Linux 用户解压后 `./todolistcloud` 得到
-  # Permission denied——而这在打包机上一点错都看不出来。
+  # 原先有一段：chmod 之后 stat 一下，发现还是 0644 就打印
+  # 「Windows 上打出的 Linux tar.gz，解压后需手动 chmod +x」。
+  # 那句话在引入 scripts/make-dist-archive.py 之后已经**不成立**了：
+  # 归档里的 mode 现在由打包器显式写成 0o755，与构建机的文件系统无关。
+  # 留着的后果是——包本身完全正确（可以用 tar -tvf 核对），却对着
+  # 构建者播报一条让人白跑 chmod 的警告。「警告过期」比「没有警告」更坏。
   #
-  # 正式发行由 CI 在 Linux 上打，权限位正常，所以这里只警告不失败：
-  # 本地 Windows 构建主要图个方便，真要分发请走 CI 或事后手动 chmod。
-  if [ ! -x "$STAGE/todolistcloud" ]; then
-    echo "警告: 无法为 $STAGE/todolistcloud 设置执行位（Windows 文件系统不保存权限位）。" >&2
-    echo "      在 Windows 上打出的 Linux tar.gz，解压后需手动 chmod +x todolistcloud。" >&2
-    echo "      正式发行包请在 Linux 上构建（CI 就是这么做的）。" >&2
-  fi
+  # 真正该守的门在 scripts/check-dist-package.py：它直接拆包读成员 mode，
+  # 不对就判失败。构建机上 chmod 成没成功，不再重要。
+  :
 fi
 
 # ---------- 文档与配置 ----------
