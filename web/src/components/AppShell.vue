@@ -11,6 +11,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useMetaStore } from '@/stores/meta'
 import { useRemindersStore } from '@/stores/reminders'
 import NotificationToast from '@/components/NotificationToast.vue'
 import type { Notification } from '@/lib/types'
@@ -18,6 +19,7 @@ import type { Notification } from '@/lib/types'
 const auth = useAuthStore()
 const router = useRouter()
 const reminders = useRemindersStore()
+const meta = useMetaStore()
 
 /*
  * 右下角的新通知提示。
@@ -60,6 +62,9 @@ onMounted(() => {
      红点变化」，而用户需要红点的时候恰恰是不在通知页的时候。 */
   reminders.startPolling()
   offFresh = reminders.onFreshNotification(pushToasts)
+  /* 版本号只在壳层挂载时取一次。它在一次会话里不会变——换版本必然
+     重启进程，页面也跟着重新加载。 */
+  void meta.load()
 })
 
 onBeforeUnmount(() => {
@@ -85,6 +90,24 @@ const username = computed(() => auth.user?.username ?? '')
    更能让侧边栏底部「收住」，不至于看着像没做完。 */
 const initial = computed(() => (username.value.trim()[0] ?? '?').toUpperCase())
 
+/*
+ * 版本号的 title 提示。
+ *
+ * 版本号本身只显示一行 `v1.0.0`，多出来的 commit 与构建时间放进
+ * 悬浮提示里。理由：报 bug 时用户能截图说明「我是哪个版本」，但
+ * 平时那条 commit 哈希既看不懂也占地方。
+ *
+ * 用 title 属性而不是自绘 tooltip——这行文字在页脚，不需要
+ * 额外的层级与定位逻辑，原生提示足够且不会挡住别的东西。
+ */
+const versionTitle = computed(() => {
+  const parts: string[] = []
+  if (meta.version) parts.push(`版本 ${meta.version}`)
+  if (meta.commit) parts.push(`提交 ${meta.commit.slice(0, 8)}`)
+  if (meta.builtAt) parts.push(`构建于 ${meta.builtAt}`)
+  return parts.join('\n')
+})
+
 async function signOut() {
   await auth.logout()
   await router.replace({ name: 'login' })
@@ -99,8 +122,8 @@ async function signOut() {
       <RouterLink class="brand" to="/" aria-label="回到我的一天">
         <img class="mark" src="/brand/todolistcloud.svg" width="30" height="30" alt="" />
         <span class="lockup">
-          <span class="wordmark">ToDoListCloud</span>
-          <span class="tagline">自托管任务台</span>
+          <span class="wordmark">云端待办</span>
+          <span class="tagline">待办 · 日程</span>
         </span>
       </RouterLink>
 
@@ -207,6 +230,18 @@ async function signOut() {
             </svg>
           </button>
         </div>
+
+        <!--
+          版本号。
+          
+          放最底下而不是账户卡里：它不属于「我是谁」，而是「这台机器上
+          跑的是哪一版」。自托管场景下用户常同时有发行包、自己编的、
+          和 docker pull 的三份东西，升级完打开页面第一眼就想确认这件事。
+          
+          v-if 而不是永远渲染：取不到就整块不占位置。留一行灰字写着
+          「版本 --」比不显示更让人怀疑是不是坏了。
+        -->
+        <p v-if="meta.version" class="version" :title="versionTitle">{{ meta.version }}</p>
       </div>
     </aside>
 
@@ -479,6 +514,28 @@ async function signOut() {
   color: var(--danger);
 }
 
+/* 版本号。刻意做得比 .role 还轻——它在页脚，是「查的时候才看」的信息，
+   平时不该参与视觉竞争。
+   
+   text-align + padding 跟随 .account 的内边距，让它的左边缘与昵称对齐，
+   看起来是账户卡下面的一行注脚，而不是另起一块。 */
+.version {
+  padding: 0 8px;
+  margin: 0;
+  color: var(--text-ghost);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  /* 版本号可能带分支/提交后缀，过长时截断而不是换行把页脚撑高 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+  /* 允许选中：用户截图报 bug 时往往想直接复制它 */
+  user-select: text;
+}
+
 /* ---------------------------------- 主内容区 -------------------------------- */
 
 .content {
@@ -609,6 +666,13 @@ async function signOut() {
   }
 
   .identity {
+    display: none;
+  }
+
+  /* 窄屏的页脚变成横向一条，空间本就紧张（390px 要塞下品牌 + 导航 +
+     账户 + 退出）。版本号在这里没有容身之处，直接隐藏——它是桌面端
+     的「查一下」信息，不值得为它挤掉导航。 */
+  .version {
     display: none;
   }
 

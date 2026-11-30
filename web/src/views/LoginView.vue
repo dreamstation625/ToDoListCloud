@@ -10,12 +10,14 @@
  * 右侧刻意不用居中卡片，而是贴着一条看不见的分栏线排布——
  * 居中卡片是最容易撞车的登录页样式，且会让整屏显得很空。
  */
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useMetaStore } from '@/stores/meta'
 import { ApiError } from '@/lib/api'
 
 const auth = useAuthStore()
+const meta = useMetaStore()
 const router = useRouter()
 const route = useRoute()
 
@@ -23,6 +25,12 @@ const username = ref('')
 const password = ref('')
 const error = ref('')
 const submitting = ref(false)
+
+/* 登录页也显示版本号：`GET /api/v1/meta` 免鉴权，未登录就能拿到。
+   用户此时最常问的一句是「我装的是哪一版」，就在他看第一屏的时候回答掉。 */
+onMounted(() => {
+  void meta.load()
+})
 
 async function submit() {
   error.value = ''
@@ -47,7 +55,7 @@ async function submit() {
       <div class="aside-inner">
         <div class="brand">
           <img class="mark" src="/brand/todolistcloud.svg" width="28" height="28" alt="" />
-          <span class="wordmark">ToDoListCloud</span>
+          <span class="wordmark">云端待办</span>
         </div>
 
         <h1 class="display statement">待办与日程<br />同一处管理</h1>
@@ -72,6 +80,10 @@ async function submit() {
             备份与导出，可随时迁走
           </li>
         </ul>
+
+        <!-- 版本号。放在品牌陈述的最末，是这一栏唯一「关于这台机器
+             本身」的信息，与上面的产品能力描述分属两件事。 -->
+        <p v-if="meta.version" class="version">{{ meta.version }}</p>
       </div>
 
       <!-- 极淡的网格，让左侧不至于是一块纯色。纯用 CSS 渐变绘制，零额外请求 -->
@@ -208,6 +220,18 @@ async function submit() {
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.8;
+}
+
+/* 版本号。与侧边栏那条保持同一套字号与颜色，让两个页面上
+   「版本在哪」有一致的印象。上面留出比 .points 间距更大的空档，
+   避免被读成第四个功能点。 */
+.version {
+  margin: var(--sp-6) 0 0;
+  color: var(--text-ghost);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  user-select: text;
 }
 
 /* 织纹网格：两道 45° 渐变交叉，只在左栏右侧渐隐 */

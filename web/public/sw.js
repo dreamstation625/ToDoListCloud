@@ -33,7 +33,7 @@ self.addEventListener('push', (event) => {
     payload = { body: event.data ? event.data.text() : '' }
   }
 
-  const title = payload.title || 'ToDoListCloud'
+  const title = payload.title || '云端待办'
   const options = {
     body: payload.body || '',
     icon: '/icon-192.png',
