@@ -53,17 +53,53 @@ const maxBody = 1 << 20
 // 网络恢复后也不会让人等太久。
 const failBackoff = 5 * time.Minute
 
+// 检查结果的状态。
+//
+// 前端要靠它区分三件**性质完全不同**的事，而这三件事在只有
+// available 一个布尔位时长得一模一样：
+//
+//   - 已是最新：确实查过了，上游没有更新的正式版；
+//   - 查不到：没连上 GitHub，我们对版本情况一无所知；
+//   - 无法比对：dev 构建，压根没有可比的基准。
+//
+// 混用前两者是对用户说假话——界面上写「已是最新版本」，而实际
+// 是这台机器连不上外网，用户会据此认为升级检查工作是正常的。
+const (
+	// StatusUpdate 存在更新的正式版本。
+	StatusUpdate = "update"
+	// StatusLatest 已是最新的正式版本。
+	StatusLatest = "latest"
+	// StatusUnsupported 当前版本无从比对（dev 构建或版本号不是 vX.Y.Z）。
+	StatusUnsupported = "unsupported"
+	// StatusUnavailable 查不到：无外网出口、被墙、配额耗尽、仓库没有正式发布。
+	StatusUnavailable = "unavailable"
+)
+
+// ReleasesURL 是发行历史页。任何状态下都给前端，这样「已是最新」
+// 的面板里也能提供一个「看看历史版本」的出口，而不是一片空白。
+const ReleasesURL = "https://github.com/" + Repo + "/releases"
+
 // Release 是检查结果的快照。
 type Release struct {
-	// Available 表示「确实存在比当前更新的正式版本」。
-	// 检查失败、当前是 dev 构建、已是最新——这些都让它是 false，
-	// 调用方只需要看这一个字段决定要不要显示角标。
+	// Status 见上面的常量。**这是前端该看的第一个字段。**
+	Status string `json:"status"`
+
+	// Available 等价于 Status == StatusUpdate，保留它是为了让
+	// 「要不要显示角标」这类判断不必写字符串比较。
 	Available bool `json:"available"`
 
 	// Current 是当前运行的版本，原样回显，方便前端对照显示。
 	Current string `json:"current"`
 
-	// 以下字段在 Available=false 时是零值。
+	// Latest 是上游最新的正式版号。Status=latest 时也填，用来在
+	// 「已是最新」的面板里显示「上游 v1.0.0」；查不到时为
+	// 空串——**不要**在这里填当前版本冒充查到的结果。
+	Latest string `json:"latest,omitempty"`
+
+	// ReleasesURL 始终有值。
+	ReleasesURL string `json:"releasesUrl"`
+
+	// 以下字段只在 Status=update 时有值。
 	Version string `json:"version,omitempty"`
 	Notes   string `json:"notes,omitempty"`
 	URL     string `json:"url,omitempty"`
@@ -281,21 +317,26 @@ func (c *Checker) doFetch(ctx context.Context) (*releasePayload, error) {
 
 // Check 返回相对 current 的更新情况。
 //
-// current 为 "dev" 或空时直接返回不可用：开发构建没有可比对的基准，
-// 而且 dev 构建本来就可能比最新的正式版更新（比如它已经包含了
-// 尚未发版的改动），提示「有新版本」只会误导。
+// 每条返回路径都必须给出明确的 Status。**不要留下「全都返回
+// available=false」这种模糊态**——界面上版本号是常驻可点的，用户
+// 点开看到的第一句话就是结论。把「没查到」说成「已是最新」是最
+// 容易写出来、也最容易被用户当真的错误。
 func (c *Checker) Check(ctx context.Context, current string) Release {
-	out := Release{Current: current}
+	out := Release{Current: current, ReleasesURL: ReleasesURL}
 
 	cur := normalize(current)
 	if cur == "" {
-		// 开发构建。不查、不报、不打日志。
+		// 开发构建（或版本号不是 vX.Y.Z）。不查、不报、不打日志。
+		// 状态是 unsupported 而不是 latest：它可能比最新正式版还新，
+		// 也可能压根不是正式构建，两种情况都不该说「已是最新」。
+		out.Status = StatusUnsupported
 		out.CheckedAt = time.Now()
 		return out
 	}
 
 	p, err := c.fetch(ctx)
 	if err != nil {
+		out.Status = StatusUnavailable
 		out.Error = err.Error()
 		out.CheckedAt = time.Now()
 		return out
@@ -303,25 +344,39 @@ func (c *Checker) Check(ctx context.Context, current string) Release {
 	// 数据不论是否命中缓存，都回报它真正的抓取时刻。
 	out.CheckedAt = p.fetchedAt
 	if p.TagName == "" {
+		out.Status = StatusUnavailable
 		out.Error = "响应里没有 tag_name"
 		return out
 	}
 	// 预发布（dev-build）不提示：它每次推送 dev 都会变，提示它等于
 	// 每次推送都通知用户「有新版本」，而那个版本本来就是试验性的。
+	//
+	// 但状态给 latest 是不对的——我们确实查到了东西，只是它不算
+	// 正式发布。归到 unavailable，前端会说「暂时查不到正式版本」，
+	// 而不是断言「已是最新」。
 	if p.Draft || p.Prerelease {
+		out.Status = StatusUnavailable
+		out.Error = "上游最新的发布是预发布，不作为可比基准"
 		return out
 	}
 
 	latest := normalize(p.TagName)
 	if latest == "" {
+		out.Status = StatusUnavailable
 		out.Error = "tag 不是 vX.Y.Z 形式: " + p.TagName
 		return out
 	}
 
+	// 查到了正式版号就填上——「已是最新」的面板要靠它说明
+	// 「你已经是 v1.0.0，上游也是 v1.0.0」。
+	out.Latest = p.TagName
+
 	if !newer(latest, cur) {
+		out.Status = StatusLatest
 		return out
 	}
 
+	out.Status = StatusUpdate
 	out.Available = true
 	out.Version = p.TagName
 	out.Notes = p.Body

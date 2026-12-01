@@ -144,9 +144,101 @@ func TestCheckAlreadyLatest(t *testing.T) {
 	if rel.Error != "" {
 		t.Errorf("不该产生错误: %q", rel.Error)
 	}
-	// 没有更新时也不该把发行说明塞给前端。
+	if rel.Status != StatusLatest {
+		t.Errorf("Status = %q, 期望 %q", rel.Status, StatusLatest)
+	}
+	// 「已是最新」的面板要能显示「上游也是 v1.0.0」，所以 Latest 必须填。
+	if rel.Latest != "v1.0.0" {
+		t.Errorf("Latest = %q, 期望 v1.0.0", rel.Latest)
+	}
+	// 没有更新时不该把发行说明塞给前端。
 	if rel.Notes != "" || rel.Version != "" {
 		t.Errorf("无更新时不应回填内容: %+v", rel)
+	}
+}
+
+// 四种状态必须能区分开。
+//
+// 这条测试的存在理由：只有 available 一个布尔位时，「已是最新」
+// 「查不到」「dev 构建」三者长得完全一样，而界面上版本号是常驻可点的，
+// 用户点开看到的结论如果都写成「已是最新」，就是在说假话——
+// 一台连不上外网的机器会告诉用户「你的升级检查工作正常」。
+func TestStatusDistinguishesCases(t *testing.T) {
+	cases := []struct {
+		name    string
+		current string
+		status  int // httptest 里用的状态码，0 表示返回正常 release
+		tag     string
+		want    string
+	}{
+		{"有更新", "v1.0.0", 0, "v1.2.0", StatusUpdate},
+		{"已是最新", "v1.2.0", 0, "v1.2.0", StatusLatest},
+		{"当前比上游还新", "v9.0.0", 0, "v1.2.0", StatusLatest},
+		{"dev 构建", "dev", 0, "v1.2.0", StatusUnsupported},
+		{"空版本号", "", 0, "v1.2.0", StatusUnsupported},
+		{"版本号非 vX.Y.Z", "abc", 0, "v1.2.0", StatusUnsupported},
+		{"连不上 / 404", "v1.0.0", http.StatusNotFound, "", StatusUnavailable},
+		{"配额耗尽", "v1.0.0", http.StatusForbidden, "", StatusUnavailable},
+		{"服务端 500", "v1.0.0", http.StatusInternalServerError, "", StatusUnavailable},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestChecker(t, func(w http.ResponseWriter, r *http.Request) {
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					return
+				}
+				w.Write([]byte(releaseJSON(tc.tag, "", "", false)))
+			}, time.Hour)
+
+			rel := c.Check(context.Background(), tc.current)
+			if rel.Status != tc.want {
+				t.Errorf("Status = %q, 期望 %q", rel.Status, tc.want)
+			}
+			// available 必须与 status 严格对应，不能各自为政。
+			if rel.Available != (tc.want == StatusUpdate) {
+				t.Errorf("Available = %v 与 Status = %q 不一致", rel.Available, rel.Status)
+			}
+			// releasesUrl 任何状态下都要有，否则「已是最新」的面板里
+			// 没有任何可点的出口。
+			if rel.ReleasesURL == "" {
+				t.Error("ReleasesURL 不该为空")
+			}
+		})
+	}
+}
+
+// 「查不到」时绝不能声称「已是最新」。
+//
+// 这是最容易写错、也最容易被用户当真的一处：Latest 字段若在失败
+// 路径上被填成当前版本，前端就会显示「上游 v1.0.0，你就是 v1.0.0」。
+func TestUnavailableDoesNotClaimLatest(t *testing.T) {
+	c := newTestChecker(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}, time.Hour)
+
+	rel := c.Check(context.Background(), "v1.0.0")
+	if rel.Status != StatusUnavailable {
+		t.Fatalf("Status = %q, 期望 %q", rel.Status, StatusUnavailable)
+	}
+	if rel.Latest != "" {
+		t.Errorf("查不到时 Latest 必须为空，实际 %q——否则前端会显示成「已是最新」", rel.Latest)
+	}
+}
+
+// 预发布不算「已是最新」：我们查到了东西，但它不是可比基准。
+func TestPrereleaseIsNotLatest(t *testing.T) {
+	c := newTestChecker(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(releaseJSON("v2.0.0", "试验版", "x", true)))
+	}, time.Hour)
+
+	rel := c.Check(context.Background(), "v1.0.0")
+	if rel.Status == StatusLatest {
+		t.Error("预发布不该被判成「已是最新」")
+	}
+	if rel.Status != StatusUnavailable {
+		t.Errorf("Status = %q, 期望 %q", rel.Status, StatusUnavailable)
 	}
 }
 

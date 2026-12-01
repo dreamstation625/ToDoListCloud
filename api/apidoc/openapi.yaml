@@ -3109,16 +3109,32 @@ paths:
         由服务端出网而不是浏览器：自托管实例常常部署在没有外网出口的
         内网里，浏览器能出网不代表服务端能。
 
-        三个需要客户端知道的行为：
+        结果用 `status` 表达四种情况，**不是**一个布尔位。
 
-        - **失败不报错**。查不到（无外网、被墙、配额耗尽、仓库还没有
-          正式发布）一律返回 `200` 且 `available=false`，不带任何错误
-          信息。这是页面加载时的顺带动作，用户没有主动要求过，弹错误
-          提示只会制造困惑。失败原因只进服务端日志。
-        - **预发布不算更新**。`dev-build` 这类试验版不会提示，否则每次
-          推送 `dev` 都会让所有实例显示「有新版本」。
-        - **`dev` 构建永远返回 `available=false`**。开发构建没有可比对的
-          基准（它可能已经领先于最新正式版）。
+        为什么必须分开：「没有新版本」底下藏着两件性质完全不同的事——
+        确实查过了就是最新，和根本没查通。界面上版本号是常驻可点的，
+        用户点开第一句话就是结论；把后者说成前者，等于告诉用户
+        「你的升级检查工作正常」，而实际是这台机器连不上外网。
+
+        | status | 含义 | `latest` 字段 | 能否说「已是最新」 |
+        | --- | --- | --- | --- |
+        | `update` | 有新版本 | 新版本号 | 否 |
+        | `latest` | 查过了，就是最新 | 上游版号 | **是** |
+        | `unsupported` | `dev` 构建，无可比基准 | 空 | 否 |
+        | `unavailable` | 没查通（无外网、被墙、配额耗尽、无正式发布） | 空 | 否 |
+
+        四条需要客户端知道的行为：
+
+        - **失败不报错**。查不到一律返回 `200`，`status=unavailable`，
+          不带任何面向用户的错误文案。这是页面加载时的顺带动作，用户
+          没有主动要求过，弹错误提示只会制造困惑。失败原因只进服务端日志。
+        - **预发布不算更新，也不算最新**。`dev-build` 这类试验版不提示，
+          否则每次推送 `dev` 都会让所有实例显示「有新版本」；但它同样
+          不能说「已是最新」——所以归到 `unavailable`。
+        - **`dev` 构建不发请求**，直接返回 `status=unsupported`。开发
+          构建没有可比对的基准（它可能已经领先于最新正式版）。
+        - **`releasesUrl` 任何状态下都有值**。查不到时界面也得给一个
+          可点的出口，不能让人两手空空地关掉面板。
       responses:
         '200':
           description: 检查结果
@@ -3126,22 +3142,42 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [available, current, checkedAt]
+                required: [status, available, current, releasesUrl, checkedAt]
                 properties:
+                  status:
+                    type: string
+                    enum: [update, latest, unsupported, unavailable]
+                    description: |
+                      检查结果的状态。**前端该看的第一个字段。**
+                      `latest` 才意味着「确实查过且已是最新」；`unavailable`
+                      表示没查通，此时界面上不能说「已是最新」。
                   available:
                     type: boolean
-                    description: 是否确实存在比当前更新的正式版本。唯一需要判断的字段。
+                    description: |
+                      等价于 `status == "update"`，为「要不要显示角标」这类
+                      判断保留，避免调用方写字符串比较。
                   current:
                     type: string
                     description: 当前运行的版本，原样回显
                     example: v1.0.0
+                  latest:
+                    type: string
+                    description: |
+                      上游最新的正式版号。`latest` 与 `update` 时都有值，
+                      `unavailable` / `unsupported` 时缺省——**查不到时
+                      绝不会用当前版本冒充它**。
+                    example: v1.0.0
+                  releasesUrl:
+                    type: string
+                    description: 发行历史页，任何状态下都有值
+                    example: https://github.com/dreamstation625/ToDoListCloud/releases
                   version:
                     type: string
-                    description: 新版本的 tag；`available=false` 时缺省
+                    description: 新版本的 tag；仅 `status=update` 时出现
                     example: v1.1.0
                   notes:
                     type: string
-                    description: 发行说明原文（Markdown），即标签页里的更新内容
+                    description: 发行说明原文（Markdown）；仅 `status=update` 时出现
                   url:
                     type: string
                     description: 发行页地址，点击跳转
@@ -3164,8 +3200,11 @@ paths:
                       本次检查的时间。结果在服务端有缓存（成功 1 小时、
                       失败 60 秒），所以这个时间可能早于请求时间。
               example:
+                status: update
                 available: true
                 current: v1.0.0
+                latest: v1.1.0
+                releasesUrl: https://github.com/dreamstation625/ToDoListCloud/releases
                 version: v1.1.0
                 notes: '## 新增\n- 检查更新'
                 url: https://github.com/dreamstation625/ToDoListCloud/releases/tag/v1.1.0

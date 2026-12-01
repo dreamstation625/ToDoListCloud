@@ -71,21 +71,38 @@ ok('current 与服务端版本一致', upd.current === serverVersion,
   `接口=${upd.current} meta=${serverVersion}`)
 ok('checkedAt 存在', !!upd.checkedAt)
 ok('JSON 里没有零值日期 0001-01-01', !JSON.stringify(upd).includes('0001-01-01'))
+ok('status 是四种之一',
+  ['update', 'latest', 'unsupported', 'unavailable'].includes(upd.status),
+  `实际=${upd.status}`)
+ok('available 与 status 一致', upd.available === (upd.status === 'update'),
+  `available=${upd.available} status=${upd.status}`)
+ok('releasesUrl 任何状态都有值', /^https?:\/\//.test(upd.releasesUrl || ''),
+  `实际=${upd.releasesUrl}`)
 
-const hasUpdate = upd.available === true
-console.log(`是否有更新: ${hasUpdate}${hasUpdate ? ` (${upd.version})` : ''}`)
+const hasUpdate = upd.status === 'update'
+console.log(`status=${upd.status} 是否有更新=${hasUpdate}${hasUpdate ? ` (${upd.version})` : ''}`)
+
+// 「查不到」绝不能冒充「已是最新」。这条在接口层先断一次，
+// 界面层还会再断一次——两者的失效方式不同，各断各的。
+if (upd.status === 'unavailable' || upd.status === 'unsupported') {
+  ok(`status=${upd.status} 时 latest 为空（不用当前版本冒充上游）`,
+    !upd.latest, `actual=${upd.latest}`)
+}
+
 if (hasUpdate) {
-  ok('available=true 时带 version', !!upd.version, `实际=${upd.version}`)
-  ok('available=true 时带 notes', typeof upd.notes === 'string' && upd.notes.length > 0,
+  ok('status=update 时带 version', !!upd.version, `实际=${upd.version}`)
+  ok('status=update 时带 latest', !!upd.latest, `实际=${upd.latest}`)
+  ok('status=update 时带 notes', typeof upd.notes === 'string' && upd.notes.length > 0,
     `长度=${(upd.notes || '').length}`)
-  ok('available=true 时带 url', /^https?:\/\//.test(upd.url || ''), `实际=${upd.url}`)
-  ok('available=true 时带 publishedAt', !!upd.publishedAt)
+  ok('status=update 时带 url', /^https?:\/\//.test(upd.url || ''), `实际=${upd.url}`)
+  ok('status=update 时带 publishedAt', !!upd.publishedAt)
   ok('publishedAt 可被 Date 解析', !Number.isNaN(new Date(upd.publishedAt).getTime()))
   ok('assets 是非空数组', Array.isArray(upd.assets) && upd.assets.length > 0,
     `数量=${(upd.assets || []).length}`)
-} else if (serverVersion === 'dev' || serverVersion === '') {
-  // dev 构建永远不提示，这是设计行为而非缺陷
-  console.log('（dev 构建，按设计不提示更新，跳过界面层的角标断言）')
+} else if (upd.status === 'latest') {
+  ok('status=latest 时 latest 有值（面板要显示「上游也是这版」）', !!upd.latest,
+    `实际=${upd.latest}`)
+  ok('status=latest 时没有 notes（不该把旧说明塞过来）', !upd.notes)
 }
 
 // ---------- 起浏览器 ----------
@@ -190,63 +207,82 @@ if (!ok('登录成功，进入工作台', await until(`!!document.querySelector(
 }
 await sleep(1200) // 等 meta 与 update 两个请求落地
 
-// ---------- 3. 角标 ----------
+// ---------- 3. 版本号始终可点 ----------
 const badge = await ev(`(() => {
-  const btn = document.querySelector('.sidebar .version [data-update-badge]')
+  const btn = document.querySelector('.sidebar .version [data-update-trigger]')
   const ver = document.querySelector('.sidebar .version')
   return {
-    hasBadge: !!btn,
+    // 恒为按钮：这是本次改动的核心，任何状态下都必须点得动
+    isButton: btn ? btn.tagName === 'BUTTON' : false,
     text: ver ? ver.textContent.trim() : null,
     hasDot: !!document.querySelector('.sidebar .badge-dot'),
+    hasArrow: !!document.querySelector('.version-arrow'),
     expanded: btn ? btn.getAttribute('aria-expanded') : null,
+    status: btn ? btn.getAttribute('data-status') : null,
   }
 })()`)
 
-if (hasUpdate) {
-  ok('有新版本时版本号变成可点角标', badge.hasBadge)
-  ok('角标带提示圆点', badge.hasDot)
-  ok('角标文案含当前版本号', (badge.text || '').includes(serverVersion),
-    `文案=${badge.text} 版本=${serverVersion}`)
-  await shot('badge-1440')
+ok('版本号是按钮（与是否有更新无关）', badge.isButton)
+ok('按钮的 data-status 与接口一致', badge.status === upd.status,
+  `界面=${badge.status} 接口=${upd.status}`)
+ok('版本号文案含服务端版本', (badge.text || '').includes(serverVersion),
+  `文案=${badge.text} 版本=${serverVersion}`)
 
-  // ---------- 4. 点击展开面板 ----------
-  const opened = await ev(`(() => {
-    const btn = document.querySelector('.sidebar .version [data-update-badge]')
-    if (!btn) return false
-    btn.click()
-    return true
-  })()`)
-  ok('角标可点击', opened)
-  await sleep(400)
-  ok('面板已展开', await until(`!!document.querySelector('.update-panel')`, 4000))
+// 角标（圆点 + ↑）只在有新版本时出现
+ok('提示圆点仅在 status=update 时出现', badge.hasDot === hasUpdate,
+  `有圆点=${badge.hasDot} hasUpdate=${hasUpdate}`)
+ok('↑ 箭头仅在 status=update 时出现', badge.hasArrow === hasUpdate,
+  `有箭头=${badge.hasArrow} hasUpdate=${hasUpdate}`)
+await shot(`idle-${upd.status}`)
 
-  const panel = await ev(`(() => {
-    const p = document.querySelector('.update-panel')
-    if (!p) return null
-    const r = p.getBoundingClientRect()
-    const notes = p.querySelector('.notes-scroll')
-    return {
-      title: p.querySelector('#update-title')?.textContent.replace(/\\s+/g, ' ').trim() || '',
-      journey: p.querySelector('.journey')?.textContent.replace(/\\s+/g, ' ').trim() || '',
-      notesLen: notes ? notes.textContent.trim().length : 0,
-      noteNodes: notes ? notes.children.length : 0,
-      assetCount: p.querySelectorAll('.asset').length,
-      firstAsset: p.querySelector('.asset-name')?.textContent.trim() || '',
-      hasReleaseLink: !!p.querySelector('a.primary[href]'),
-      releaseHref: p.querySelector('a.primary[href]')?.getAttribute('href') || '',
-      rect: { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height },
-      vw: document.documentElement.clientWidth,
-      vh: document.documentElement.clientHeight,
-      // 面板内部滚动容器不能把面板撑出视口
-      docScrollW: document.documentElement.scrollWidth,
-    }
-  })()`)
+// ---------- 4. 点开面板 ----------
+const opened = await ev(`(() => {
+  const btn = document.querySelector('.sidebar .version [data-update-trigger]')
+  if (!btn) return false
+  btn.click()
+  return true
+})()`)
+ok('版本号可点击', opened)
+await sleep(400)
+ok('面板已展开', await until(`!!document.querySelector('.update-panel')`, 4000))
 
-  if (panel) {
-    // 面板内容必须与接口返回一致。只断言「有文本」会被写死的假数据骗过。
-    ok('面板标题含新版本号', panel.title.includes(upd.version),
+const panel = await ev(`(() => {
+  const p = document.querySelector('.update-panel')
+  if (!p) return null
+  const r = p.getBoundingClientRect()
+  const notes = p.querySelector('.notes-scroll')
+  const primary = p.querySelector('a.primary[href]')
+  return {
+    panelStatus: p.getAttribute('data-status'),
+    title: p.querySelector('#update-title')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+    journey: p.querySelector('.journey')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+    plainText: p.querySelector('.plain-text')?.textContent.trim() || '',
+    hasJourney: !!p.querySelector('.journey'),
+    notesLen: notes ? notes.textContent.trim().length : 0,
+    noteNodes: notes ? notes.children.length : 0,
+    assetCount: p.querySelectorAll('.asset').length,
+    firstAsset: p.querySelector('.asset-name')?.textContent.trim() || '',
+    linkHref: primary?.getAttribute('href') || '',
+    rect: { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height },
+    vw: document.documentElement.clientWidth,
+    vh: document.documentElement.clientHeight,
+    docScrollW: document.documentElement.scrollWidth,
+  }
+})()`)
+
+if (!panel) {
+  ok('能读到面板内容', false)
+} else {
+  ok('面板 data-status 与接口一致', panel.panelStatus === upd.status,
+    `面板=${panel.panelStatus} 接口=${upd.status}`)
+
+  // ---- 四种状态各给各的结论，互不冒充 ----
+  if (hasUpdate) {
+    ok('标题说「有新版本」', panel.title.includes('有新版本'), `标题=${panel.title}`)
+    ok('标题含新版本号', panel.title.includes(upd.version),
       `标题=${panel.title} 新版本=${upd.version}`)
-    ok('面板显示当前版本 → 新版本', panel.journey.includes(upd.current) && panel.journey.includes(upd.version),
+    ok('显示当前版本 → 新版本',
+      panel.journey.includes(upd.current) && panel.journey.includes(upd.version),
       `实际=${panel.journey}`)
     ok('发行说明渲染出了内容', panel.notesLen > 0, `长度=${panel.notesLen}`)
     ok('发行说明拆成了多个块（不是一整段死文本）', panel.noteNodes >= 3, `块数=${panel.noteNodes}`)
@@ -258,48 +294,60 @@ if (hasUpdate) {
     ok('发行物文件名与接口一致',
       upd.assets.some((a) => a.name === panel.firstAsset),
       `面板首个=${panel.firstAsset}`)
-    ok('发行页链接与接口 url 一致', panel.releaseHref === upd.url,
-      `面板=${panel.releaseHref} 接口=${upd.url}`)
-
-    // 布局：不能溢出视口
-    ok('面板在视口内（左）', panel.rect.l >= 0, `left=${panel.rect.l}`)
-    ok('面板在视口内（上）', panel.rect.t >= 0, `top=${panel.rect.t}`)
-    ok('面板在视口内（右）', panel.rect.r <= panel.vw + 1, `right=${panel.rect.r} vw=${panel.vw}`)
-    ok('面板在视口内（下）', panel.rect.b <= panel.vh + 1, `bottom=${panel.rect.b} vh=${panel.vh}`)
-    ok('面板没有把页面撑出横向滚动', panel.docScrollW <= panel.vw + 1,
-      `scrollWidth=${panel.docScrollW} vw=${panel.vw}`)
-    ok('面板宽度合理（280~420）', panel.rect.w >= 280 && panel.rect.w <= 420, `宽=${panel.rect.w}`)
-    await shot('panel-1440')
+    ok('主链接指向发行页', panel.linkHref === upd.url,
+      `面板=${panel.linkHref} 接口=${upd.url}`)
+  } else if (upd.status === 'latest') {
+    ok('标题说「已是最新」', panel.title.includes('已是最新'), `标题=${panel.title}`)
+    ok('显示「当前 = 上游」两个版本号',
+      panel.journey.includes(upd.current) && panel.journey.includes(upd.latest),
+      `实际=${panel.journey}`)
+    ok('没有发行说明区（已是最新没有新内容可看）', panel.notesLen === 0)
+    ok('没有下载区', panel.assetCount === 0)
+    ok('主链接给发行历史', /\/releases$/.test(panel.linkHref), `实际=${panel.linkHref}`)
   } else {
-    ok('能读到面板内容', false)
+    // unsupported / unavailable
+    const expectTitle = upd.status === 'unsupported' ? '开发构建' : '查不到'
+    ok(`标题说「${expectTitle}」`, panel.title.includes(expectTitle), `标题=${panel.title}`)
+    // 最关键的一条：这两种状态下绝不能出现「已是最新」
+    ok('不冒充「已是最新」', !panel.title.includes('已是最新'), `标题=${panel.title}`)
+    ok('给出了说明文字', panel.plainText.length > 5, `实际=${panel.plainText}`)
+    ok('没有版本对比（无从比对的就不该摆出来）', !panel.hasJourney)
+    ok('没有发行说明区', panel.notesLen === 0)
+    ok('主链接给发行历史（查不到时也不让人两手空空）',
+      /\/releases$/.test(panel.linkHref), `实际=${panel.linkHref}`)
   }
 
-  // ---------- 5. Esc 关闭 ----------
-  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await sleep(350)
-  ok('按 Esc 能关闭面板', !(await ev(`!!document.querySelector('.update-panel')`)))
-
-  // 关闭后角标必须还在，否则用户关掉一次就再也不知道有新版本了
-  ok('关闭后角标仍在', await ev(`!!document.querySelector('.sidebar .version [data-update-badge]')`))
-
-  // ---------- 6. 再开一次，点外面关闭 ----------
-  await ev(`document.querySelector('.sidebar .version [data-update-badge]').click()`)
-  await sleep(350)
-  ok('再次点击能重新打开', await until(`!!document.querySelector('.update-panel')`, 3000))
-
-  // 点主内容区（面板外）
-  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 900, y: 300, button: 'left', clickCount: 1 })
-  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 900, y: 300, button: 'left', clickCount: 1 })
-  await sleep(350)
-  ok('点面板外面能关闭', !(await ev(`!!document.querySelector('.update-panel')`)))
-} else if (serverVersion !== 'dev' && serverVersion !== '') {
-  // 已是最新版：角标不该出现，这是最重要的「不误报」断言
-  ok('无更新时不显示角标', !badge.hasBadge)
-  ok('无更新时不显示提示圆点', !badge.hasDot)
-  ok('无更新时版本号仍是纯文本', (badge.text || '').includes(serverVersion), `文案=${badge.text}`)
-  await shot('no-update-1440')
+  // ---- 布局：任何状态下都不能溢出视口 ----
+  ok('面板在视口内（左）', panel.rect.l >= 0, `left=${panel.rect.l}`)
+  ok('面板在视口内（上）', panel.rect.t >= 0, `top=${panel.rect.t}`)
+  ok('面板在视口内（右）', panel.rect.r <= panel.vw + 1, `right=${panel.rect.r} vw=${panel.vw}`)
+  ok('面板在视口内（下）', panel.rect.b <= panel.vh + 1, `bottom=${panel.rect.b} vh=${panel.vh}`)
+  ok('面板没有把页面撑出横向滚动', panel.docScrollW <= panel.vw + 1,
+    `scrollWidth=${panel.docScrollW} vw=${panel.vw}`)
+  ok('面板宽度合理（280~420）', panel.rect.w >= 280 && panel.rect.w <= 420, `宽=${panel.rect.w}`)
+  await shot(`panel-${upd.status}-1440`)
 }
+
+// ---------- 5. Esc 关闭 ----------
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+await sleep(350)
+ok('按 Esc 能关闭面板', !(await ev(`!!document.querySelector('.update-panel')`)))
+ok('关闭后版本号仍在', await ev(`!!document.querySelector('.sidebar .version [data-update-trigger]')`))
+
+// ---------- 6. 再开一次，点外面关闭，并验证 aria-expanded ----------
+await ev(`document.querySelector('.sidebar .version [data-update-trigger]').click()`)
+await sleep(350)
+ok('再次点击能重新打开', await until(`!!document.querySelector('.update-panel')`, 3000))
+ok('打开时 aria-expanded=true',
+  (await ev(`document.querySelector('.sidebar .version [data-update-trigger]').getAttribute('aria-expanded')`)) === 'true')
+
+await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 900, y: 300, button: 'left', clickCount: 1 })
+await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 900, y: 300, button: 'left', clickCount: 1 })
+await sleep(350)
+ok('点面板外面能关闭', !(await ev(`!!document.querySelector('.update-panel')`)))
+ok('关闭后 aria-expanded=false',
+  (await ev(`document.querySelector('.sidebar .version [data-update-trigger]').getAttribute('aria-expanded')`)) === 'false')
 
 // ---------- 7. 窄屏 ----------
 await send('Emulation.setDeviceMetricsOverride', {
@@ -308,16 +356,33 @@ await send('Emulation.setDeviceMetricsOverride', {
 await sleep(500)
 const narrow = await ev(`(() => {
   const v = document.querySelector('.sidebar .version')
+  const txt = document.querySelector('.sidebar .version .version-text')
+  const dot = document.querySelector('.sidebar .badge-dot')
   const scroller = document.documentElement
   return {
     versionDisplay: v ? getComputedStyle(v).display : 'absent',
+    textDisplay: txt ? getComputedStyle(txt).display : 'absent',
+    dotDisplay: dot ? getComputedStyle(dot).display : 'absent',
     hScroll: scroller.scrollWidth > scroller.clientWidth + 1,
     scrollW: scroller.scrollWidth,
     clientW: scroller.clientWidth,
   }
 })()`)
-ok('窄屏下版本号被隐藏（不给顶部横条添负担）', narrow.versionDisplay === 'none' || narrow.versionDisplay === 'absent',
-  `display=${narrow.versionDisplay}`)
+
+// 窄屏顶部横条要塞下品牌 + 导航 + 账户 + 退出，平时那行灰字版号
+// 没有容身之处；但有更新时必须留下一个圆点，否则移动端永远发现
+// 不了升级。
+if (hasUpdate) {
+  ok('窄屏下有更新时仍显示入口（圆点）',
+    narrow.versionDisplay !== 'none' && narrow.dotDisplay !== 'none',
+    `version=${narrow.versionDisplay} dot=${narrow.dotDisplay}`)
+  ok('窄屏下只留圆点，不占文字宽度', narrow.textDisplay === 'none',
+    `text=${narrow.textDisplay}`)
+} else {
+  ok('窄屏下无更新时隐藏版本号（不给顶部横条添负担）',
+    narrow.versionDisplay === 'none' || narrow.versionDisplay === 'absent',
+    `display=${narrow.versionDisplay}`)
+}
 ok('窄屏下没有横向滚动', !narrow.hScroll, `scrollWidth=${narrow.scrollW} clientWidth=${narrow.clientW}`)
 await shot('narrow-390')
 

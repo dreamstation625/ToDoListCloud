@@ -1,24 +1,34 @@
 <script setup lang="ts">
 /**
- * 更新详情面板。
+ * 版本面板。
  *
- * 从侧边栏版本号旁边的角标点开，显示新版本号、发布日期、发行说明和
- * 下载入口。
+ * 从侧边栏页脚的版本号点开。**任何状态下都能点**——这是刻意的：
+ * 版本号是用户想确认「我跑的是哪一版」时第一个会去看的地方，它
+ * 需要能回答的不仅是「有没有新版本」，还有「我刚点的这次检查到底
+ * 有没有查通」。
  *
- * 定位与关闭策略（和 ContextMenu 一致的思路，但不完全照搬）：
+ * 四种状态四种说法，互不冒充：
+ *
+ *   - `update`      有新版本，显示版本号、发行说明、下载入口；
+ *   - `latest`      确实查过了，上游就是这一版；
+ *   - `unsupported` 开发构建，没有可比对的基准（可能比正式版还新）；
+ *   - `unavailable` 没查通（无外网、被墙、配额耗尽……）。
+ *
+ * 最后两种必须和 `latest` 分开。把它们写成「已是最新」是最容易犯、
+ * 也最容易被用户当真的错误：一台连不上外网的机器会告诉用户
+ * 「你的升级检查工作正常」，然后用户再也不会怀疑升级这件事。
+ *
+ * 定位与关闭策略：
  *
  * 1. **必须 Teleport 到 body。** `.shell` 有 `position: relative` 和
- *    `z-index: 1`，在其中写多大的 z-index 都只在壳层内部比较。而弹层
- *    要盖住整个应用（包括详情浮层的遮罩），只能挂到根层级。
+ *    `z-index: 1`，在其中写多大的 z-index 都只在壳层内部比较。
  *
- * 2. **固定在左下角，不做贴边翻转。** 触发点是侧边栏页脚，位置本来就是
- *    确定的；而外面套的是窄侧边栏，向右展开会立刻盖住主内容区，看起来
- *    像误触。直接锚在左下角、宽度 320~380 之间，最稳定。
+ * 2. **固定在左下角，不做贴边翻转。** 触发点位置本来就是确定的；
+ *    而外面套的是窄侧边栏，向右展开会立刻盖住主内容区。
  *
- * 3. **关闭路径要全：** 点外面、Esc、滚动主内容区、点「知道了」。
- *    少一条就会出现「面板挂在屏幕上关不掉」。滚动要不要关？这里**不关**
- *    ——它是固定定位、不指向具体内容，滚动主区时它仍然有效，跟着关掉
- *    反而打断了正在读说明的人。这条和 ContextMenu 相反，是有意为之。
+ * 3. **关闭路径要全：** 点外面、Esc。滚动**不关**——面板是固定定位、
+ *    不指向具体内容，滚动主区时它仍然有效，跟着关掉反而打断了
+ *    正在读说明的人。这条和 ContextMenu 相反，是有意为之。
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useUpdateStore } from '@/stores/update'
@@ -49,12 +59,43 @@ const checkedLabel = computed(() => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 })
 
+/**
+ * 各状态下的说明文字。
+ *
+ * 写在这里而不是模板里，是为了让四种说法排在一起——它们的区别
+ * 只在措辞，分散到模板的四个分支里就很容易写窜。
+ */
+const hint = computed(() => {
+  switch (upd.status) {
+    case 'update':
+      return ''
+    case 'latest':
+      return '已经是最新的正式版本。'
+    case 'unsupported':
+      return '开发构建没有可比的正式版本，它通常比最新发布还要新。'
+    default:
+      return '可能没有外网出口，或者暂时连不上发布页。这不影响正常使用。'
+  }
+})
+
+/** 状态徽记的图标与色调。 */
+const tone = computed(() => {
+  switch (upd.status) {
+    case 'update':
+      return 'accent'
+    case 'latest':
+      return 'ok'
+    default:
+      return 'muted'
+  }
+})
+
 function onGlobalPointerDown(e: PointerEvent): void {
   const node = el.value
   if (node && e.target instanceof Node && node.contains(e.target)) return
-  /* 点角标本身不算「点外面」——否则 pointerdown 先关掉、click 再打开，
-     面板会闪一下又回来。角标由它自己的 click 处理。 */
-  if (e.target instanceof Element && e.target.closest('[data-update-badge]')) return
+  /* 点触发按钮本身不算「点外面」——否则 pointerdown 先关掉、
+     click 再打开，面板会闪一下又回来。按钮由它自己的 click 处理。 */
+  if (e.target instanceof Element && e.target.closest('[data-update-trigger]')) return
   upd.close()
 }
 
@@ -94,23 +135,28 @@ async function recheck(): Promise<void> {
   <Teleport to="body">
     <Transition name="upd">
       <div
-        v-if="upd.open && upd.available"
+        v-if="upd.open"
         ref="el"
         class="update-panel"
         role="dialog"
         aria-modal="false"
         aria-labelledby="update-title"
+        :data-status="upd.status"
       >
         <header class="head">
           <div class="head-main">
-            <p id="update-title" class="title">
-              有新版本
-              <span class="tag">{{ upd.version }}</span>
+            <p id="update-title" class="title" :class="tone">
+              <!-- 状态徽记：一个 8px 的点。有更新时是强调色，已是最新
+                   是绿色，查不到是灰色——不靠文字也能一眼分辨。 -->
+              <span class="dot" aria-hidden="true" />
+              {{ upd.headline }}
+              <span v-if="upd.status === 'update'" class="tag">{{ upd.version }}</span>
             </p>
             <p class="sub">
               <template v-if="publishedLabel">发布于 {{ publishedLabel }}</template>
               <template v-if="publishedLabel && checkedLabel"> · </template>
               <template v-if="checkedLabel">检查于 {{ checkedLabel }}</template>
+              <template v-if="!publishedLabel && !checkedLabel">正在检查…</template>
             </p>
           </div>
           <button class="close" type="button" title="关闭" aria-label="关闭" @click="upd.close()">
@@ -120,9 +166,8 @@ async function recheck(): Promise<void> {
           </button>
         </header>
 
-        <!-- 当前版本 → 新版本。一眼看出「从哪来、能到哪」，
-             比只写「有新版本」有用得多。 -->
-        <p class="journey">
+        <!-- 有更新：当前 → 新版。一眼看出「从哪来、能到哪」。 -->
+        <p v-if="upd.status === 'update'" class="journey">
           <span class="from">{{ upd.current }}</span>
           <svg class="arrow" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
             <path d="M3 8h9M9 5l3 3-3 3" />
@@ -130,7 +175,30 @@ async function recheck(): Promise<void> {
           <span class="to">{{ upd.version }}</span>
         </p>
 
-        <div class="notes-scroll">
+        <!-- 已是最新：把「你」和「上游」并排摆出来，比只说「已是最新」
+             更有说服力——用户能自己核对两个号。 -->
+        <p v-else-if="upd.status === 'latest'" class="journey">
+          <span class="from">{{ upd.current }}</span>
+          <span class="equal">=</span>
+          <span class="to ok">{{ upd.latest || upd.current }}</span>
+        </p>
+
+        <!-- 开发构建 / 查不到：一个图标加一句说明，不放版本对比。 -->
+        <div v-else class="plain">
+          <svg class="plain-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+            <template v-if="upd.status === 'unsupported'">
+              <path d="M6 3.2 2.4 12.8h3.2l1.3-3.4M10 3.2l3.6 9.6H10" />
+            </template>
+            <template v-else>
+              <circle cx="8" cy="8" r="5.8" />
+              <path d="M8 5.2v3.4M8 10.8h.01" />
+            </template>
+          </svg>
+          <p class="plain-text">{{ hint }}</p>
+        </div>
+
+        <!-- 发行说明只在有更新时出现 -->
+        <div v-if="upd.status === 'update'" class="notes-scroll">
           <template v-if="blocks.length">
             <template v-for="(b, i) in blocks" :key="i">
               <p v-if="b.kind === 'heading'" class="md-h" :class="`lv${b.level}`">
@@ -172,7 +240,7 @@ async function recheck(): Promise<void> {
           <p v-else class="md-p empty">这个版本没有写发行说明。</p>
         </div>
 
-        <div v-if="upd.assets.length" class="assets">
+        <div v-if="upd.status === 'update' && upd.assets.length" class="assets">
           <p class="assets-label">下载</p>
           <ul class="assets-list">
             <li v-for="a in upd.assets" :key="a.name">
@@ -188,14 +256,25 @@ async function recheck(): Promise<void> {
           <button class="ghost" type="button" :disabled="upd.checking" @click="recheck">
             {{ upd.checking ? '检查中…' : '重新检查' }}
           </button>
+          <!-- 有更新优先给发行页；其余状态给发行历史——
+               查不到时也不让人两手空空地关掉面板。 -->
           <a
-            v-if="upd.url"
+            v-if="upd.status === 'update' && upd.url"
             class="primary"
             :href="upd.url"
             target="_blank"
             rel="noopener noreferrer"
           >
             查看发行页
+          </a>
+          <a
+            v-else-if="upd.releasesUrl"
+            class="primary quiet-link"
+            :href="upd.releasesUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            发行历史
           </a>
           <button v-else class="primary" type="button" @click="upd.close()">知道了</button>
         </footer>
@@ -222,7 +301,6 @@ async function recheck(): Promise<void> {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
-  animation: none;
 }
 
 @media (max-width: 860px) {
@@ -248,6 +326,9 @@ async function recheck(): Promise<void> {
 }
 
 .title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   margin: 0;
   color: var(--text);
   font-size: var(--fs-base);
@@ -256,9 +337,30 @@ async function recheck(): Promise<void> {
   line-height: 1.3;
 }
 
+/* 状态徽记。三色对三态，不靠读文字也能分辨：
+   强调色 = 有更新，绿 = 已是最新，灰 = 没查通/开发构建。 */
+.dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+}
+
+.title.accent .dot {
+  background: var(--accent);
+}
+
+.title.ok .dot {
+  background: var(--ok, #2f9e6b);
+}
+
+.title.muted .dot {
+  background: var(--text-ghost);
+}
+
 .tag {
   padding: 1px 6px;
-  margin-left: 4px;
+  margin-left: 2px;
   background: var(--accent-soft);
   border-radius: var(--radius-xs);
   color: var(--accent);
@@ -304,7 +406,7 @@ async function recheck(): Promise<void> {
   color: var(--text);
 }
 
-/* 当前 → 新版。等宽字体 + 两端对齐，长度不同的版本号也能对齐着读。 */
+/* 当前 ↔ 新版。等宽字体，长度不同的版本号也能对齐着读。 */
 .journey {
   display: flex;
   align-items: center;
@@ -330,9 +432,46 @@ async function recheck(): Promise<void> {
   stroke-width: 1.4;
 }
 
+.equal {
+  color: var(--text-ghost);
+  font-weight: 600;
+}
+
 .to {
   color: var(--accent);
   font-weight: 650;
+}
+
+.to.ok {
+  color: var(--ok, #2f9e6b);
+}
+
+/* 开发构建 / 查不到：图标 + 说明 */
+.plain {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 9px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.plain-icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--text-ghost);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.3;
+}
+
+.plain-text {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  line-height: 1.55;
 }
 
 /* 说明区滚动，但整个面板高度有上限——发行说明可能很长，
@@ -340,7 +479,6 @@ async function recheck(): Promise<void> {
 .notes-scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* 140px 是「至少能看到五行正文」的下限，配合 max-height 一起用 */
   max-height: 260px;
   min-height: 48px;
   padding-right: 2px;
@@ -540,7 +678,20 @@ async function recheck(): Promise<void> {
   text-decoration: none;
 }
 
-/* 入场 90ms：比上下文菜单略慢一点点，因为它面积更大，
+/* 非「有更新」状态下的主按钮退成次要样式：没有新版本时，
+   「发行历史」是个补充出口，不该和「查看发行页」一样抢眼。 */
+.primary.quiet-link {
+  background: transparent;
+  border-color: var(--hairline);
+  color: var(--text-muted);
+}
+
+.primary.quiet-link:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+/* 入场 140ms：比上下文菜单略慢一点点，因为它面积更大，
    同样速度下位移会显得更快。 */
 .upd-enter-active {
   transition:

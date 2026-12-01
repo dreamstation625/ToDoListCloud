@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from '@/lib/api'
 
 /** 发行物里的一个文件。 */
@@ -9,10 +9,23 @@ export interface ReleaseAsset {
   url: string
 }
 
+/**
+ * 检查结果的状态。与服务端 `internal/update` 的同名常量一一对应。
+ *
+ * 分成四态而不是一个布尔位，是因为「没有新版本」底下藏着两件性质完全
+ * 不同的情况：查过了确实是最新，和根本没查通。界面上版本号是常驻
+ * 可点的，点开第一句话就是结论——把后者说成前者，等于告诉用户
+ * 「你的升级检查工作正常」，而实际是这台机器连不上外网。
+ */
+export type UpdateStatus = 'update' | 'latest' | 'unsupported' | 'unavailable'
+
 /** `GET /api/v1/update` 的响应体。 */
 export interface UpdateInfo {
+  status: UpdateStatus
   available: boolean
   current: string
+  latest?: string
+  releasesUrl?: string
   version?: string
   notes?: string
   url?: string
@@ -31,20 +44,28 @@ export interface UpdateInfo {
  *
  * 三条刻意的做法：
  *
- * 1. **失败什么都不说。** 服务端已经把失败压成 available=false，前端
- *    这边连 catch 里也不弹提示。绝大多数自托管实例没有外网出口，
- *    「检查更新失败」这种提示对它们来说只是噪音。
+ * 1. **失败什么都不说。** 服务端已经把失败压成 status=unavailable，
+ *    前端这边连 catch 里也不弹提示。绝大多数自托管实例没有外网出口，
+ *    「检查更新失败」这种提示对它们来说只是噪音。但注意：**面板里
+ *    仍然如实说是「查不到」**，那不是噪音，是用户主动点开想知道的
+ *    答案——这两件事不矛盾。
  *
- * 2. **一个会话只查一次。** 服务端有缓存（成功 1 小时、失败 60 秒），
+ * 2. **一个会话只查一次。** 服务端有缓存（成功 1 小时、失败 5 分钟），
  *    前端再挡一层可以避免路由切换、组件重挂时反复打请求。
  *
  * 3. **不自动重试。** 查不到就是查不到。加个退避重试只会让没外网的
  *    实例在后台持续发请求，日志跟着变脏。
  */
 export const useUpdateStore = defineStore('update', () => {
-  /** 有没有新版本。整个 UI 只看这一个字段。 */
+  /** 检查结果状态。面板据此显示不同的结论。 */
+  const status = ref<UpdateStatus>('unavailable')
+  /** 等价于 status==='update'。角标只看这一个字段。 */
   const available = ref(false)
   const current = ref('')
+  /** 上游最新的正式版号。仅 latest / update 时有值。 */
+  const latest = ref('')
+  /** 发行历史页。任何状态下都有，用于「查不到」时给一个可点的出口。 */
+  const releasesUrl = ref('')
   const version = ref('')
   const notes = ref('')
   const url = ref('')
@@ -57,12 +78,35 @@ export const useUpdateStore = defineStore('update', () => {
   /** 正在请求中。手动刷新时用来禁用按钮，加载态不该出现两遍。 */
   const checking = ref(false)
 
-  /** 面板是否展开。由角标点击控制。 */
+  /** 面板是否展开。由版本号点击控制。 */
   const open = ref(false)
 
+  /**
+   * 面板标题。四种状态四种说法，**互不冒充**。
+   *
+   * 「已是最新」这句话只在真的查通且上游没有更新时才说得出口。
+   */
+  const headline = computed(() => {
+    switch (status.value) {
+      case 'update':
+        return '有新版本'
+      case 'latest':
+        return '已是最新版本'
+      case 'unsupported':
+        return '当前是开发构建'
+      default:
+        return '暂时查不到更新'
+    }
+  })
+
   function apply(data: UpdateInfo): void {
-    available.value = data.available === true
+    const s = data.status
+    status.value =
+      s === 'update' || s === 'latest' || s === 'unsupported' ? s : 'unavailable'
+    available.value = status.value === 'update'
     current.value = (data.current ?? '').trim()
+    latest.value = (data.latest ?? '').trim()
+    releasesUrl.value = (data.releasesUrl ?? '').trim()
     version.value = (data.version ?? '').trim()
     notes.value = (data.notes ?? '').trim()
     url.value = (data.url ?? '').trim()
@@ -72,8 +116,10 @@ export const useUpdateStore = defineStore('update', () => {
   }
 
   function reset(): void {
+    status.value = 'unavailable'
     available.value = false
     version.value = ''
+    latest.value = ''
     notes.value = ''
     url.value = ''
     publishedAt.value = ''
@@ -101,6 +147,9 @@ export const useUpdateStore = defineStore('update', () => {
     } catch {
       /* 见上方注释 1：静默降级。401 由统一的请求拦截处理，
          其余（网络错误、5xx）在这里就该到此为止。 */
+      status.value = 'unavailable'
+      available.value = false
+      latest.value = ''
       loaded.value = true
     } finally {
       checking.value = false
@@ -116,8 +165,11 @@ export const useUpdateStore = defineStore('update', () => {
   }
 
   return {
+    status,
     available,
     current,
+    latest,
+    releasesUrl,
     version,
     notes,
     url,
@@ -127,6 +179,7 @@ export const useUpdateStore = defineStore('update', () => {
     loaded,
     checking,
     open,
+    headline,
     check,
     toggle,
     close,

@@ -112,24 +112,31 @@ const versionTitle = computed(() => {
   if (meta.commit) parts.push(`提交 ${meta.commit.slice(0, 8)}`)
   if (meta.builtAt) parts.push(`构建于 ${meta.builtAt}`)
   if (upd.available && upd.version) parts.push(`可更新至 ${upd.version}`)
+  parts.push('点击查看版本详情')
   return parts.join('\n')
 })
 
 /*
- * 有新版本时版本号变成可点的角标。
+ * 版本号**始终可点**。
  *
- * 不用一个浮在上面的小圆点，而是把版本号本身染成强调色并加一个「↑」——
- * 原因有两个：
- *   - 侧边栏页脚已经很挤，再叠一个绝对定位的圆点必然压到相邻元素；
- *   - 圆点只说明「有东西」，染色的版本号还顺便说明了「点这里有详情」，
- *     不需要额外的说明文字。
+ * 早先只有检测到新版本时它才变成按钮，这留下一个说不通的空白期：
+ * 用户刚升级完，最想确认的恰恰是「我现在到底是不是最新版」，而那时
+ * 版本号是死的、点不动，什么也不肯说。同理，一台连不上外网的机器
+ * 上它也只是灰字，用户永远不知道检查更新这条路通不通。
  *
- * 点击后展开的是 UpdatePanel。之所以不直接跳 GitHub：自托管实例多数在
- * 内网，用户点了新窗口打不开，反倒以为坏了。先把更新内容在本地看全，
- * 要不要去发行页由他决定。
+ * 所以现在恒为按钮，面板里四种状态各给各的结论（见 UpdatePanel）。
+ *
+ * 有更新时视觉上才变强调色并加「↑」：
+ *   - 不用浮在上面的小圆点，是因为侧边栏页脚已经很挤，绝对定位的
+ *     圆点必然压到相邻元素；
+ *   - 染色的版本号既表示「有东西」，又表示「点这里」，不需要额外文字。
+ *
+ * 点击展开本地面板而不是直接跳 GitHub：自托管实例多数在内网，
+ * 新窗口打不开，用户会以为坏了。先把内容在本地看全，要不要去
+ * 发行页由他决定。
  */
 function openUpdate(): void {
-  if (!upd.available) return
+  if (!meta.version) return
   upd.toggle()
 }
 
@@ -257,33 +264,46 @@ async function signOut() {
         </div>
 
         <!--
-          版本号。
-          
+          版本号。**始终是按钮，任何状态下都能点开看详情。**
+
+          刚升级完最想确认的恰恰是「我现在是不是最新版」，那时早先的实现
+          里它是死文字，点不动也不说话；一台连不上外网的机器上同样如此，
+          用户永远不知道检查更新这条路通不通。所以不再按 available 分叉。
+
+          视觉上只在有新版本时才变成强调色并加「↑」——状态差异靠样式表达，
+          可点性不靠样式表达。
+
           放最底下而不是账户卡里：它不属于「我是谁」，而是「这台机器上
           跑的是哪一版」。自托管场景下用户常同时有发行包、自己编的、
-          和 docker pull 的三份东西，升级完打开页面第一眼就想确认这件事。
-          
+          和 docker pull 的三份东西。
+
           v-if 而不是永远渲染：取不到就整块不占位置。留一行灰字写着
           「版本 --」比不显示更让人怀疑是不是坏了。
         -->
-        <p v-if="meta.version" class="version" :title="versionTitle" :class="{ fresh: upd.available }">
+        <p v-if="meta.version" class="version" :class="{ fresh: upd.available }">
           <button
-            v-if="upd.available"
             type="button"
             class="version-btn"
-            data-update-badge
+            data-update-trigger
             aria-haspopup="dialog"
             :aria-expanded="upd.open"
-            :title="`有新版本 ${upd.version}，点击查看更新内容`"
+            :title="versionTitle"
+            :data-status="upd.status"
             @click="openUpdate"
           >
             <span class="version-text">{{ meta.version }}</span>
-            <svg class="version-arrow" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+            <svg
+              v-if="upd.available"
+              class="version-arrow"
+              viewBox="0 0 16 16"
+              width="11"
+              height="11"
+              aria-hidden="true"
+            >
               <path d="M8 12.5V4M4.6 7.2L8 3.8l3.4 3.4" />
             </svg>
-            <span class="badge-dot" aria-hidden="true" />
+            <span v-if="upd.available" class="badge-dot" aria-hidden="true" />
           </button>
-          <template v-else>{{ meta.version }}</template>
         </p>
       </div>
     </aside>
@@ -577,9 +597,6 @@ async function signOut() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: default;
-  /* 允许选中：用户截图报 bug 时往往想直接复制它 */
-  user-select: text;
 }
 
 /* 有新版本时的版本号。
@@ -589,6 +606,11 @@ async function signOut() {
   color: var(--accent);
 }
 
+/* 恒为按钮。悬停时着色 + 虚线，让「可点」这件事在灰字上也能被发现——
+   它能点的时候是一行几乎看不见的小字，不这样处理没人会想起来去点它。
+   
+   注意这里**不能**用 cursor: default 覆盖，那是早先纯文本时的写法，
+   留着会出现「手型没变，看着不像能点」的错位感。 */
 .version-btn {
   position: relative;
   display: inline-flex;
@@ -603,6 +625,13 @@ async function signOut() {
   letter-spacing: inherit;
   text-align: left;
   cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+/* 允许选中版本号文本：用户截图报 bug 时往往想直接复制它。
+   用 user-select: text 而不是全局放开，避免拖选时误触按钮。 */
+.version-text {
+  user-select: text;
 }
 
 .version-text {
@@ -625,9 +654,17 @@ async function signOut() {
 }
 
 .version-btn:hover {
+  /* 恒可点之后，悬停反馈是「它能点」的唯一提示——页脚这行灰字太轻，
+     不做点什么没人会想到去点它。 */
+  color: var(--text-muted);
   text-decoration: underline;
   text-decoration-style: dotted;
   text-underline-offset: 2px;
+}
+
+/* 有更新时悬停保持强调色，别被上面那条规则拉回灰色 */
+.version.fresh .version-btn:hover {
+  color: var(--accent);
 }
 
 .version-btn:focus-visible {
@@ -806,9 +843,37 @@ async function signOut() {
 
   /* 窄屏的页脚变成横向一条，空间本就紧张（390px 要塞下品牌 + 导航 +
      账户 + 退出）。版本号在这里没有容身之处，直接隐藏——它是桌面端
-     的「查一下」信息，不值得为它挤掉导航。 */
+     的「查一下」信息，不值得为它挤掉导航。
+     
+     隐藏的是「平时那行灰字」。有新版本时例外：那时它带着角标，
+     是这屏上唯一会告诉用户「有事可做」的标记，藏起来等于让移动端
+     永远发现不了升级。窄屏下用一个只留圆点的小按钮表达，
+     点开仍是同一个面板。 */
   .version {
     display: none;
+  }
+
+  .version.fresh {
+    display: block;
+    padding: 0;
+  }
+
+  .version.fresh .version-text,
+  .version.fresh .version-arrow {
+    display: none;
+  }
+
+  .version.fresh .version-btn {
+    padding: 6px;
+    gap: 0;
+  }
+
+  /* 圆点从「压在文字右上角」改成独立成点，位置不再依赖文字宽度 */
+  .version.fresh .badge-dot {
+    position: static;
+    display: block;
+    width: 7px;
+    height: 7px;
   }
 
   .content-inner {

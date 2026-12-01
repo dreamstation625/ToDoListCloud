@@ -197,9 +197,13 @@ if (ok('侧边栏出现了版本号元素', vinfo)) {
     const ar = acc.getBoundingClientRect()
     const sr = sb.getBoundingClientRect()
     const cs = getComputedStyle(el)
+    // 版本号改成按钮之后，title 挂在 button 上而不是 .version 这一行。
+    // 两者都查，避免将来换了承载元素又要改脚本。
+    const btn = el.querySelector('button.version-btn')
+    const titleEl = btn || el
     return {
       text: el.textContent.trim(),
-      title: el.getAttribute('title') || '',
+      title: titleEl.getAttribute('title') || '',
       // 在账户卡下方
       belowAccount: er.top >= ar.bottom - 1,
       // 完整落在侧边栏内
@@ -218,13 +222,19 @@ if (ok('侧边栏出现了版本号元素', vinfo)) {
   ok('版本号纵向未溢出侧边栏', v.insideV)
   ok('版本号可见', v.visible)
   ok('侧边栏没有因新增一行而出现纵向滚动', !v.sidebarScrolls)
-  ok('版本号有 title 提示（含提交或构建时间）', v.title.includes('版本') || v.title !== '',
+  ok('版本号有 title 提示（含提交或构建时间）', v.title.includes('版本'),
     `title=${JSON.stringify(v.title)}`)
   console.log(`      字号=${v.fontSize} 颜色=${v.color}`)
 }
 await shot('workbench-1440')
 
-// ---------- 5. 窄屏：顶部横条里不显示版本号 ----------
+// ---------- 5. 窄屏：版本号的显示取决于有没有新版本 ----------
+//
+// 恒可点之后，这行的窄屏规则分成两种情形：
+//   - 有新版本：保留，但只留一个圆点（它是这屏上唯一「有事可做」的标记，
+//     藏掉等于让移动端永远发现不了升级）；
+//   - 没有新版本：整行隐藏，不给顶部横条添负担。
+// 所以这里不能只断言 display === 'none'，得按 status 分支断言。
 await send('Emulation.setDeviceMetricsOverride', {
   width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
 })
@@ -233,16 +243,34 @@ const narrow = await ev(`(() => {
   const el = document.querySelector('.sidebar .version')
   const sb = document.querySelector('.sidebar')
   const cs = el ? getComputedStyle(el) : null
+  const btn = el ? el.querySelector('button.version-btn') : null
+  const txt = el ? el.querySelector('.version-text') : null
+  const dot = el ? el.querySelector('.badge-dot') : null
+  const vis = (n) => {
+    if (!n) return false
+    const s = getComputedStyle(n)
+    return s.display !== 'none' && s.visibility !== 'hidden' && n.getBoundingClientRect().width > 0
+  }
   return {
     exists: !!el,
     display: cs ? cs.display : null,
+    fresh: el ? el.classList.contains('fresh') : false,
+    status: btn ? btn.getAttribute('data-status') : null,
+    textVisible: vis(txt),
+    dotVisible: vis(dot),
     // 390 宽下整页不该横向滚出空白
     pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
   }
 })()`)
-ok('窄屏下版本号被隐藏', narrow.display === 'none', `display=${narrow.display}`)
+if (narrow.fresh) {
+  ok('窄屏下有新版本时保留入口', narrow.display !== 'none', `display=${narrow.display}`)
+  ok('窄屏下有新版本时只留圆点，不占文字宽度', !narrow.textVisible && narrow.dotVisible,
+    `text=${narrow.textVisible} dot=${narrow.dotVisible}`)
+} else {
+  ok('窄屏下无更新时隐藏版本号', narrow.display === 'none', `display=${narrow.display}`)
+}
 ok('窄屏下页面没有横向溢出', !narrow.pageOverflow,
   `scrollWidth=${narrow.scrollWidth} clientWidth=${narrow.clientWidth}`)
 await shot('workbench-390')
