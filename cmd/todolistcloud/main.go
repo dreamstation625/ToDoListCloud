@@ -196,6 +196,19 @@ func runServe(args []string) error {
 		return logging.NewLogger(next.LogDir, "app", next.LogMaxBytes, next.LogBackups, slog.LevelInfo)
 	})
 
+	// 按环境变量建号（若配了且库里还没有账号）。
+	//
+	// 放在起 HTTP 之前：这样从第一个请求进来开始，实例的状态就是
+	// 确定的——要么有账号（登录），要么没有（首启设置页）。如果放到
+	// 服务起来之后异步做，中间那段窗口里界面上会先显示「创建账号」，
+	// 用户填完提交却发现账号已经存在了。
+	//
+	// 失败直接终止启动。密码太短之类的配置错误，让人看不见地起一个
+	// 半残实例，比启动失败难排查得多。
+	if err := srv.BootstrapFromEnv(context.Background()); err != nil {
+		return err
+	}
+
 	// 后台循环：重复物化、提醒投递、逾期催办。
 	//
 	// 顺序与依赖有讲究：

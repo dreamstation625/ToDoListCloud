@@ -127,6 +127,119 @@ paths:
         '503':
           description: 数据库不可用
 
+  /api/v1/setup:
+    get:
+      tags: [auth]
+      summary: 查询实例是否需要初始化
+      description: |
+        回答一个只有两种答案的问题：这台实例现在需不需要创建第一位使用者。
+
+        免鉴权是必然的——首启时服务端还没有任何账号可以拿来验身份，而前端
+        在登录页之前就得知道该显示「创建账号」还是「登录」。
+
+        不放进 `/api/v1/meta`：meta 的语义是「实例静态信息」，可以随便缓存；
+        而 `needsSetup` 是**会变**的状态（建完账号就从 true 变 false），
+        混进去会让「meta 可以缓存」这个前提失效。
+
+        判断依据只有「users 表是否为空」，不另记一个「已初始化」标志位——
+        两处状态会不同步，而表本身是权威且自带事务的。
+      security: []
+      responses:
+        '200':
+          description: 初始化状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [needsSetup, defaultTimeZone, bootstrapConfigured]
+                properties:
+                  needsSetup:
+                    type: boolean
+                    description: |
+                      true 表示还没有任何账号，前端应显示「创建账号」表单。
+                  defaultTimeZone:
+                    type: string
+                    description: 建议预填的时区，来自 `TODOLIST_TIMEZONE`
+                    example: Asia/Shanghai
+                  bootstrapConfigured:
+                    type: boolean
+                    description: |
+                      管理员已经用 `TODOLIST_BOOTSTRAP_USER` 配好了账号。
+                      此时界面不必再引导用户创建——同一件事有两个入口，
+                      其中一个提交必然 409。
+    post:
+      tags: [auth]
+      summary: 创建第一位使用者（仅首启可用）
+      description: |
+        成功后**直接下发会话 Cookie**，用户填完表单就进主界面，不用再登录
+        一次。那个「刚设完密码又被要求输一遍」的空转是最没必要的摩擦。
+
+        整个动作在一个事务里完成：账号、收件箱、偏好、首条会话。任何一步
+        失败就整体回滚，**不会**留下半个账号——否则下次启动会因为 users
+        非空而判定「已初始化」，用户却被挡在登录页外又没有可用密码。
+
+        只允许在还没有任何使用者时执行。这个端点免鉴权（首启时本来也没有
+        凭据可验），所以「只跑一次」这个约束必须由数据库判断守住，而不是
+        靠前端不显示入口。
+
+        ## 与命令行 / 环境变量的关系
+
+        三种初始化方式，任选其一：
+
+        | 方式 | 适用场景 |
+        | --- | --- |
+        | 本端点（页面设置） | 手动部署、首次打开浏览器就能完成 |
+        | `TODOLIST_BOOTSTRAP_USER` + `_PASSWORD` | 容器编排，启动即就绪 |
+        | `init-user` 子命令 | 脚本化安装、CI |
+
+        三者写的是同一段逻辑。已被其中任何一种创建过账号后，本端点返回 409。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                  maxLength: 64
+                password:
+                  type: string
+                  format: password
+                  description: 至少 10 位。与 `init-user` 用的是同一个下限。
+                timeZone:
+                  type: string
+                  description: 留空则用 `TODOLIST_TIMEZONE`，再回落到 UTC
+            example:
+              username: owner
+              password: correct-horse-battery
+              timeZone: Asia/Shanghai
+      responses:
+        '201':
+          description: 创建成功，已登录
+          headers:
+            Set-Cookie:
+              description: 会话 Cookie 与 CSRF Cookie
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username: {type: string}
+                  expiresAt: {type: string, format: date-time}
+                  csrfToken: {type: string}
+        '400':
+          description: |
+            用户名或密码不合法。`fields` 里带 `username` / `password`
+            字段级提示，前端据此把红字标到具体那一格。
+        '409':
+          description: |
+            实例已完成初始化。前端收到它应当切到登录形态——典型场景是
+            两个标签页同时开着设置页，后提交的那个。
+
   /api/v1/sessions:
     post:
       tags: [auth]

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 登录页。
+ * 登录页 / 首启设置页。
  *
  * 这是产品的第一屏，值得单独设计而不只是「一张居中的表单卡」。
  *
@@ -9,42 +9,108 @@
  *
  * 右侧刻意不用居中卡片，而是贴着一条看不见的分栏线排布——
  * 居中卡片是最容易撞车的登录页样式，且会让整屏显得很空。
+ *
+ * ── 为什么设置账号和登录共用一个页面 ──
+ *
+ * 新实例第一次打开，用户看到的第一屏就是这里。此时页面上只有
+ * 「创建账号」有意义；建好之后再打开，只有「登录」有意义。
+ * 两者是同一个页面的两个状态，不是两个页面：
+ *
+ *   - 分成两个路由，用户就可能在「设置页」直接输入 /login，
+ *     或者反过来，得到一张必然是错误形态的表单；
+ *   - 共用一个页面时，形态由 `GET /api/v1/setup` 决定，用户
+ *     无论打开哪个地址都会落到正确的那个形态。
+ *
+ * 这个判断不能靠「先试登录、401 再猜」：新实例上那次必然
+ * 失败的登录会白白消耗一次限流额度，而登录失败限流是按
+ * 用户名 + IP 计的 5 次/15 分钟——用户还没开始用就被自己
+ * 的尝试次数挡住了。
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useMetaStore } from '@/stores/meta'
+import { useSetupStore } from '@/stores/setup'
 import { ApiError } from '@/lib/api'
 
 const auth = useAuthStore()
 const meta = useMetaStore()
+const setup = useSetupStore()
 const router = useRouter()
 const route = useRoute()
 
 const username = ref('')
 const password = ref('')
+/** 只在创建模式下出现。留空则用服务端给的默认时区。 */
+const timeZone = ref('')
 const error = ref('')
 const submitting = ref(false)
+
+/** 当前是不是「首次创建账号」。 */
+const creating = computed(() => setup.needsSetup === true)
+
+/**
+ * 初始化状态是否还没确定。
+ *
+ * 路由守卫已经保证了进入本页前 `needsSetup` 不为 null，所以正常路径
+ * 下这里始终是 false。保留这个判断只为兜底：守卫里那次 load 失败时
+ * 会 markConfigured，走的是登录形态；而如果哪天守卫被绕过（比如
+ * 直接把 LoginView 挂到别处），这里至少不会把创建表单误当成登录表单。
+ */
+const probing = computed(() => setup.needsSetup === null)
 
 /* 登录页也显示版本号：`GET /api/v1/meta` 免鉴权，未登录就能拿到。
    用户此时最常问的一句是「我装的是哪一版」，就在他看第一屏的时候回答掉。 */
 onMounted(() => {
   void meta.load()
+  /* 时区预填。needsSetup 已经由守卫查过，这里只取默认值；
+     单独再查一次是因为守卫可能发生在别的入口（例如直接带 next 参数
+     进来），而它没有义务替本页记住 defaultTimeZone。 */
+  if (!setup.defaultTimeZone) {
+    void setup.load().catch(() => undefined)
+  }
+  timeZone.value = setup.defaultTimeZone
 })
 
 async function submit() {
   error.value = ''
   submitting.value = true
   try {
-    await auth.login(username.value.trim(), password.value)
+    if (creating.value) {
+      await setup.create(username.value.trim(), password.value, timeZone.value)
+      await auth.fetchMe()
+    } else {
+      await auth.login(username.value.trim(), password.value)
+    }
     const next = typeof route.query.next === 'string' ? route.query.next : '/'
     await router.replace(next)
   } catch (err) {
-    error.value = err instanceof ApiError ? err.message : '登录失败，请检查网络后重试'
+    error.value = describe(err)
     password.value = ''
   } finally {
     submitting.value = false
   }
+}
+
+/**
+ * 把服务端错误翻译成这一屏上说得清的一句话。
+ *
+ * `fields` 里的逐字段提示优先：它比顶层 message 更贴近用户要改的地方。
+ */
+function describe(err: unknown): string {
+  if (!(err instanceof ApiError)) return '操作失败，请检查网络后重试'
+  // 409：实例其实已经初始化过了（典型是两个标签页同时开着设置页，
+  // 或者上次提交成功但页面没跳走）。切回登录形态，让用户直接登录。
+  if (err.status === 409 && creating.value) {
+    setup.markConfigured()
+    return '该实例已完成初始化，请用刚才设置的账号登录'
+  }
+  const f = err.fields
+  if (f) {
+    if (f.username) return `用户名：${f.username}`
+    if (f.password) return `密码：${f.password}`
+  }
+  return err.message
 }
 </script>
 
@@ -92,9 +158,22 @@ async function submit() {
 
     <!-- 右：表单 -->
     <section class="panel">
-      <form class="form" @submit.prevent="submit">
-        <p class="eyebrow">登录</p>
-        <h2 class="form-title">输入账号密码</h2>
+      <!-- 初始化状态还没查回来：留一块等高的占位，不要让下面的
+           表单先闪一下登录形态再变成设置形态。 -->
+      <div v-if="probing" class="form form-probing" aria-busy="true">
+        <p class="eyebrow">正在确认实例状态</p>
+      </div>
+
+      <form v-else class="form" :data-mode="creating ? 'setup' : 'login'" @submit.prevent="submit">
+        <p class="eyebrow">{{ creating ? '首次使用' : '登录' }}</p>
+        <h2 class="form-title">{{ creating ? '创建你的账号' : '输入账号密码' }}</h2>
+
+        <p v-if="creating" class="intro">
+          这台实例还没有账号。设置一个，之后用它登录。
+          <template v-if="setup.bootstrapConfigured">
+            管理员已经通过环境变量配置了账号，直接登录即可。
+          </template>
+        </p>
 
         <div class="field">
           <label for="username">用户名</label>
@@ -116,10 +195,23 @@ async function submit() {
             v-model="password"
             class="input"
             type="password"
-            autocomplete="current-password"
-            placeholder="请输入密码"
+            :autocomplete="creating ? 'new-password' : 'current-password'"
+            :placeholder="creating ? '至少 10 位' : '请输入密码'"
             required
           />
+          <p v-if="creating" class="hint">至少 10 位。这个密码没有找回入口，请记牢。</p>
+        </div>
+
+        <div v-if="creating" class="field">
+          <label for="timezone">时区</label>
+          <input
+            id="timezone"
+            v-model="timeZone"
+            class="input"
+            placeholder="Asia/Shanghai"
+            spellcheck="false"
+          />
+          <p class="hint">决定「今天」从几点开始、定时备份在几点跑。</p>
         </div>
 
         <Transition name="drop">
@@ -127,7 +219,8 @@ async function submit() {
         </Transition>
 
         <button class="btn submit" type="submit" :disabled="submitting">
-          {{ submitting ? '登录中…' : '登录' }}
+          <template v-if="creating">{{ submitting ? '创建中…' : '创建并进入' }}</template>
+          <template v-else>{{ submitting ? '登录中…' : '登录' }}</template>
         </button>
 
         <p class="foot-note">数据存放在你自己的服务器上，不会同步到任何第三方。</p>
@@ -263,12 +356,35 @@ async function submit() {
   max-width: 330px;
 }
 
+/* 等待初始化状态时的占位：保持与表单相近的高度，
+   状态确认后不会整屏跳一下。 */
+.form-probing {
+  min-height: 300px;
+  justify-content: center;
+}
+
 .form-title {
   margin-bottom: var(--sp-4);
   font-family: var(--font-display);
   font-size: var(--fs-2xl);
   font-weight: 500;
   letter-spacing: -0.022em;
+}
+
+/* 创建模式下多出来的几行说明。与表单正文同样式，只是更淡——
+   它是解释，不是要用户读得很仔细的内容。 */
+.intro {
+  margin: calc(var(--sp-4) * -1) 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+
+.hint {
+  margin: 5px 0 0;
+  color: var(--text-ghost);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
 }
 
 .submit {

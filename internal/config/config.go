@@ -74,6 +74,17 @@ type Config struct {
 	LogDir      string
 	LogMaxBytes int64
 	LogBackups  int
+	// BootstrapUsername / BootstrapPassword 是「用环境变量直接建号」的入口。
+	//
+	// 两者都非空时，serve 启动会自检：库里还没有使用者就按它建号。
+	// 这让容器部署可以完全不碰命令行——镜像启动即就绪，适合
+	// docker compose / k8s 这类没法中途插一条命令的场景。
+	//
+	// 刻意不叫 TODOLIST_PASSWORD：那个变量是 init-user / reset-password
+	// 读的，且文档里明确要求「不要留在长期运行的 serve 环境里」。两者
+	// 混用时，一次忘记清理的旧变量就会在重启后悄悄改掉密码。
+	BootstrapUsername string
+	BootstrapPassword string
 }
 
 // Load 从环境变量读取配置，缺省值对应开发环境。
@@ -92,6 +103,8 @@ func Load() (Config, error) {
 		LibreOfficePath:    env("TODOLIST_LIBREOFFICE", ""),
 		LogMaxBytes:        envInt64("TODOLIST_LOG_MAX_MB", 20) * 1024 * 1024,
 		LogBackups:         int(envInt64("TODOLIST_LOG_BACKUPS", 5)),
+		BootstrapUsername:  strings.TrimSpace(env("TODOLIST_BOOTSTRAP_USER", "")),
+		BootstrapPassword:  env("TODOLIST_BOOTSTRAP_PASSWORD", ""),
 	}
 	c.LogDir = filepath.Join(c.DataDir, "logs")
 
@@ -155,6 +168,17 @@ func (c Config) validate() error {
 	// 让 Cookie 白少一层 Secure。
 	if c.PublicURL != "" && !hasHTTPScheme(c.PublicURL) {
 		return fmt.Errorf("外部地址 %q 必须以 http:// 或 https:// 开头", c.PublicURL)
+	}
+	// 引导账号只填一半时必须直接报错，不能静默忽略。
+	//
+	// 这是最容易踩的一脚：只配了用户名就启动，实例会一路正常跑到
+	// 首启设置页，看起来「env 配了但没生效」；而实际的错误是漏了一个
+	// 变量。宁可在启动时就失败，也别让人去猜。
+	if (c.BootstrapUsername == "") != (c.BootstrapPassword == "") {
+		return errors.New("TODOLIST_BOOTSTRAP_USER 与 TODOLIST_BOOTSTRAP_PASSWORD 必须同时设置")
+	}
+	if c.BootstrapPassword != "" && len(c.BootstrapPassword) < 10 {
+		return errors.New("TODOLIST_BOOTSTRAP_PASSWORD 至少 10 位")
 	}
 	return nil
 }

@@ -56,31 +56,7 @@ Get-FileHash .\todolistcloud-v1.0.0-windows-amd64.zip -Algorithm SHA256
 
 ## 二、五分钟跑起来
 
-### 1. 初始化使用者账号
-
-```bash
-# Linux / macOS
-export TODOLIST_DATA_DIR=/var/lib/todolistcloud
-./todolistcloud init-user -username owner -password '换成你自己的密码'
-
-# Windows（管理员或普通 PowerShell 都可以）
-$env:TODOLIST_DATA_DIR = "D:\todolistcloud-data"
-.\todolistcloud.exe init-user -username owner -password "换成你自己的密码"
-```
-
-密码**必须提供**，长度至少 10 位；缺了会直接报「密码至少 10 位」然后退出。
-两种给法，二选一：
-
-- `-password`：最直接，但会留在 shell 历史里。
-- 环境变量 `TODOLIST_PASSWORD`：适合脚本化部署，不在命令行留痕。
-
-改为密码要在**同一台机器、同一个数据目录**下执行
-`todolistcloud reset-password -username owner`，同样需要至少 10 位。
-
-**这一步只需做一次。** 账号存在数据目录里，之后升级程序不会碰它。
-重复执行会报「已存在使用者账号」并退出，不会覆盖原密码。
-
-### 2. 启动
+### 1. 启动
 
 ```bash
 TODOLIST_DATA_DIR=/var/lib/todolistcloud \
@@ -89,11 +65,52 @@ TODOLIST_PUBLIC_URL=http://127.0.0.1:8080 \
 ./todolistcloud serve
 ```
 
-浏览器打开 `http://127.0.0.1:8080`，用刚建的账号登录。
+浏览器打开 `http://127.0.0.1:8080`。**第一次打开看到的是「创建你的账号」**：填用户名和密码（至少 10 位），点「创建并进入」，建完直接进主界面，不用再登录一次。之后打开就是正常的登录页。
 
 > 只想先试试的话，上面三条环境变量可以全部省略，它会用当前目录下的
 > `./data` 作为数据目录、监听 `127.0.0.1:8080`。但**正式使用请显式指定数据目录**，
 > 见下一节。
+
+#### 账号的另外两种建法
+
+页面设置是最省事的，但不适合所有场景——容器编排起来之后没有人会去开浏览器，
+安装脚本也不想中途停下去点鼠标。三种方式写的是同一段逻辑，任选其一：
+
+**用环境变量**（推荐给 Docker / k8s）：
+
+```bash
+TODOLIST_BOOTSTRAP_USER=owner \
+TODOLIST_BOOTSTRAP_PASSWORD='换成你自己的密码' \
+./todolistcloud serve
+```
+
+`serve` 启动时自检：库里没有账号就按这两项建号，起来即就绪。两项必须同时设置，
+只配一半会**启动即报错**——静默忽略的话，你会看到实例正常跑到设置页，
+却以为环境变量已经生效。
+
+账号已存在时这两项被忽略（只记一条日志），**不会覆盖你改过的密码**。
+建完建议把它们从环境里去掉。
+
+**用命令行**（推荐给安装脚本 / CI）：
+
+```bash
+./todolistcloud init-user -username owner -password '换成你自己的密码'
+```
+
+密码也可以从 `TODOLIST_PASSWORD` 读，这样不在命令行留痕。注意这个变量
+**只给命令行用**，不要留在 `serve` 的环境里——它和上面那两个引导变量
+刻意没有共用名字，就是为了避免一次忘记清理的旧变量在重启后悄悄改掉密码。
+
+**这一步只需做一次。** 账号存在数据目录里，之后升级程序不会碰它。
+重复执行任意一种方式都会失败（页面返回 409、命令报「已存在使用者账号」），
+不会覆盖原密码。忘记密码用 `reset-password`：
+
+```bash
+./todolistcloud reset-password -username owner -password '新密码'
+```
+
+它会在同一台机器、同一个数据目录下改密码，并撤销所有已登录的会话。
+密码同样至少 10 位。
 
 ### 3. 确认它活着
 

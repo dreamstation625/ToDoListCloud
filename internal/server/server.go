@@ -297,6 +297,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/meta", s.handleMeta)
 	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPI)
 	mux.HandleFunc("POST /api/v1/sessions", s.handleLogin)
+	// 首启设置。两个端点都必须免鉴权：首启时还没有任何账号可以验，
+	// 而「能不能用」这件事只能靠「库里有多少使用者」来判断——这条
+	// 判断在 Service.Setup 的事务里做，不依赖调用方是谁。
+	mux.HandleFunc("GET /api/v1/setup", s.handleGetSetup)
+	mux.HandleFunc("POST /api/v1/setup", s.handleSetup)
 	// 退出允许在会话已失效时调用，CSRF 在处理器内部按需校验。
 	mux.HandleFunc("DELETE /api/v1/sessions/current", s.handleLogout)
 

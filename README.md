@@ -32,17 +32,16 @@ Go 服务内嵌 Vue 前端，浏览器与 REST API 共用一个地址。SQLite �
 
 ## 快速开始
 
+首次启动**不需要**任何命令行初始化：打开页面就能设置账号。下面三种方式任选其一。
+
 ### 二进制 · Windows x64 / Linux x64
 
-在 [GitHub Releases](https://github.com/dreamstation625/ToDoListCloud/releases/latest) 下载对应平台的压缩包，解压后在该目录执行。Release 页面提供 `SHA256SUMS.txt` 供校验。
+在 [GitHub Releases](https://github.com/dreamstation625/ToDoListCloud/releases/latest) 下载对应平台的压缩包，解压后在该目录执行。
 
 <details open>
 <summary><strong>Windows · PowerShell</strong></summary>
 
 ```powershell
-$env:TODOLIST_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '设置管理员密码' -AsSecureString)).Password
-.\todolistcloud.exe init-user -username owner
-Remove-Item Env:TODOLIST_PASSWORD
 .\todolistcloud.exe serve
 ```
 
@@ -52,6 +51,63 @@ Remove-Item Env:TODOLIST_PASSWORD
 <summary><strong>Linux · Bash</strong></summary>
 
 ```bash
+./todolistcloud serve
+```
+
+</details>
+
+启动后打开 [localhost:8080](http://localhost:8080)，第一屏就是「创建你的账号」：填用户名和密码（至少 10 位），点「创建并进入」即可，建完直接进主界面。默认数据目录为当前目录下的 `data/`。
+
+### Docker · Linux amd64
+
+示例将宿主机的 `./data` 挂载到容器的 `/data`，请确保该目录已存在，并允许容器用户 `10001:10001` 写入。
+
+#### Docker run
+
+```bash
+docker run -d --name todolistcloud --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 \
+  -v "$PWD/data:/data" \
+  -e TODOLIST_BOOTSTRAP_USER=owner \
+  -e TODOLIST_BOOTSTRAP_PASSWORD='换成你自己的密码' \
+  dreamstation625/todolistcloud:latest
+```
+
+`TODOLIST_BOOTSTRAP_*` 让容器起来即就绪，不依赖手动开浏览器。**账号建好后可以把这两项去掉**——它们只在库里还没有账号时生效，之后每次启动都会被忽略，不会覆盖你改过的密码。不想在环境变量里放密码时，去掉这两行，直接打开页面设置。
+
+#### Docker Compose
+
+保存为 `compose.yaml`。
+
+```yaml
+services:
+  todolistcloud:
+    image: dreamstation625/todolistcloud:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    # 首次部署可用环境变量直接建号。建好后建议删掉这两项，
+    # 或者改成在页面上设置。
+    environment:
+      TODOLIST_BOOTSTRAP_USER: owner
+      TODOLIST_BOOTSTRAP_PASSWORD: "换成你自己的密码"
+```
+
+在 `compose.yaml` 所在目录执行。
+
+```bash
+docker compose up -d
+```
+
+打开 [localhost:8080](http://localhost:8080) 使用 `owner` 和刚设置的密码登录。想固定版本时，可使用 Release 中列出的具体镜像标签。需要 Office 在线预览时，可以用仓库的 [Dockerfile.office](Dockerfile.office) 构建带 LibreOffice 的镜像。
+
+### 命令行初始化（可选）
+
+想在安装脚本或 CI 里一次做完、完全不碰浏览器时，可以用 `init-user`：
+
+```bash
 read -rsp '设置管理员密码: ' TODOLIST_PASSWORD
 printf '\n'
 TODOLIST_PASSWORD="$TODOLIST_PASSWORD" ./todolistcloud init-user -username owner
@@ -59,32 +115,7 @@ unset TODOLIST_PASSWORD
 ./todolistcloud serve
 ```
 
-</details>
-
-密码至少 10 位。`init-user` 只在首次部署时执行。启动后打开 [localhost:8080](http://localhost:8080)，使用 `owner` 和刚设置的密码登录。默认数据目录为当前目录下的 `data/`。
-
-### Docker · Linux amd64
-
-以下命令使用 Bash。首次部署时创建持久卷，并给容器中的运行账号设置卷目录权限。
-
-```bash
-image=dreamstation625/todolistcloud:latest
-docker volume create todolistcloud-data
-docker run --rm --user 0:0 --entrypoint chown \
-  -v todolistcloud-data:/data "$image" 10001:10001 /data
-
-read -rsp '设置管理员密码: ' TODOLIST_PASSWORD
-printf '\n'
-docker run --rm -e "TODOLIST_PASSWORD=$TODOLIST_PASSWORD" \
-  -v todolistcloud-data:/data "$image" init-user -username owner
-unset TODOLIST_PASSWORD
-
-docker run -d --name todolistcloud --restart unless-stopped \
-  -p 127.0.0.1:8080:8080 \
-  -v todolistcloud-data:/data "$image"
-```
-
-打开 [localhost:8080](http://localhost:8080)。想固定版本时，可使用 Release 中列出的具体镜像标签。需要 Office 在线预览时，可以用仓库的 [Dockerfile.office](Dockerfile.office) 构建带 LibreOffice 的镜像。
+三种方式写的是同一段逻辑，用哪一种都行；账号只认第一个创建它的，之后其余入口都会被拒绝（页面设置返回 409，命令报「已存在使用者账号」）。忘记密码用 `reset-password`。
 
 > **对外部署**
 >
