@@ -251,18 +251,37 @@ const panel = await ev(`(() => {
   if (!p) return null
   const r = p.getBoundingClientRect()
   const notes = p.querySelector('.notes-scroll')
-  const primary = p.querySelector('a.primary[href]')
+  const link = p.querySelector('.foot a.more[href]')
+  const scrim = document.querySelector('.upd-scrim')
+  const layer = document.querySelector('.upd-layer')
   return {
     panelStatus: p.getAttribute('data-status'),
-    title: p.querySelector('#update-title')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+    // 弹窗标题是固定的「版本信息」，状态结论在 .verdict-title 里——
+    // 两者不能混着断言，否则「标题对不对」这件事根本测不出来。
+    headTitle: p.querySelector('#update-title')?.textContent.trim() || '',
+    verdictTitle: p.querySelector('.verdict-title')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+    // 当前版本那一行：标签 + 号 + 渠道徽章
+    currentLabel: p.querySelector('.current-label')?.textContent.trim() || '',
+    currentNum: p.querySelector('.current-num')?.textContent.trim() || '',
+    channel: p.querySelector('.channel')?.textContent.trim() || '',
+    build: p.querySelector('.build')?.textContent.replace(/\\s+/g, ' ').trim() || '',
     journey: p.querySelector('.journey')?.textContent.replace(/\\s+/g, ' ').trim() || '',
-    plainText: p.querySelector('.plain-text')?.textContent.trim() || '',
+    plainText: p.querySelector('.verdict-hint')?.textContent.replace(/\\s+/g, ' ').trim() || '',
     hasJourney: !!p.querySelector('.journey'),
     notesLen: notes ? notes.textContent.trim().length : 0,
     noteNodes: notes ? notes.children.length : 0,
     assetCount: p.querySelectorAll('.asset').length,
     firstAsset: p.querySelector('.asset-name')?.textContent.trim() || '',
-    linkHref: primary?.getAttribute('href') || '',
+    linkHref: link?.getAttribute('href') || '',
+    linkText: link?.textContent.trim() || '',
+    closeText: p.querySelector('.foot-actions .btn-ghost')?.textContent.trim() || '',
+    checkText: p.querySelector('.foot-actions .btn:not(.btn-ghost)')?.textContent.trim() || '',
+    // 模态层：遮罩 + aria-modal + 居中
+    hasScrim: !!scrim,
+    ariaModal: layer?.getAttribute('aria-modal') || '',
+    // 打开时背景滚动应被锁住
+    bodyLocked: document.body.classList.contains('detail-modal-open'),
+    centeredX: Math.abs((r.left + r.right) / 2 - document.documentElement.clientWidth / 2) < 2,
     rect: { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height },
     vw: document.documentElement.clientWidth,
     vh: document.documentElement.clientHeight,
@@ -276,11 +295,30 @@ if (!panel) {
   ok('面板 data-status 与接口一致', panel.panelStatus === upd.status,
     `面板=${panel.panelStatus} 接口=${upd.status}`)
 
+  // ---- 弹窗骨架：这几项与状态无关，任何状态下都该成立 ----
+  ok('弹窗标题是「版本信息」', panel.headTitle === '版本信息', `实际=${panel.headTitle}`)
+  ok('显示「当前版本」标签', panel.currentLabel === '当前版本', `实际=${panel.currentLabel}`)
+  ok('当前版本号与服务端一致', panel.currentNum === upd.current,
+    `弹窗=${panel.currentNum} 接口=${upd.current}`)
+  ok('渠道徽章与状态匹配',
+    panel.channel === (upd.status === 'unsupported' ? '开发构建' : '正式版'),
+    `徽章=${panel.channel} status=${upd.status}`)
+  // 构建信息可能整段缺失（go run 就是 unknown），有就必须是完整一句，
+  // 不能出现「构建于 unknown」这种半截话。
+  ok('构建信息不含 unknown/none',
+    !/unknown|none/i.test(panel.build), `实际=${panel.build}`)
+  ok('有遮罩层', panel.hasScrim)
+  ok('弹窗标记为模态', panel.ariaModal === 'true', `aria-modal=${panel.ariaModal}`)
+  ok('弹窗水平居中', panel.centeredX, `left=${panel.rect.l} w=${panel.rect.w} vw=${panel.vw}`)
+  ok('打开时锁住了背景滚动', panel.bodyLocked)
+  ok('页脚有「关闭」按钮', panel.closeText === '关闭', `实际=${panel.closeText}`)
+  ok('页脚有「检查更新」按钮', panel.checkText === '检查更新', `实际=${panel.checkText}`)
+
   // ---- 四种状态各给各的结论，互不冒充 ----
   if (hasUpdate) {
-    ok('标题说「有新版本」', panel.title.includes('有新版本'), `标题=${panel.title}`)
-    ok('标题含新版本号', panel.title.includes(upd.version),
-      `标题=${panel.title} 新版本=${upd.version}`)
+    ok('标题说「有新版本」', panel.verdictTitle.includes('有新版本'), `标题=${panel.verdictTitle}`)
+    ok('标题含新版本号', panel.verdictTitle.includes(upd.version),
+      `标题=${panel.verdictTitle} 新版本=${upd.version}`)
     ok('显示当前版本 → 新版本',
       panel.journey.includes(upd.current) && panel.journey.includes(upd.version),
       `实际=${panel.journey}`)
@@ -297,19 +335,25 @@ if (!panel) {
     ok('主链接指向发行页', panel.linkHref === upd.url,
       `面板=${panel.linkHref} 接口=${upd.url}`)
   } else if (upd.status === 'latest') {
-    ok('标题说「已是最新」', panel.title.includes('已是最新'), `标题=${panel.title}`)
-    ok('显示「当前 = 上游」两个版本号',
-      panel.journey.includes(upd.current) && panel.journey.includes(upd.latest),
+    ok('标题说「已是最新」', panel.verdictTitle.includes('已是最新'), `标题=${panel.verdictTitle}`)
+    // 上方「当前版本」已经写了版本号，这里再摆一次「v1.0.0 = v1.0.0」
+    // 就是把同一个号说两遍。断言它**不**重复出现。
+    ok('不重复摆版本号对比（上方已显示当前版本）',
+      !panel.hasJourney || !panel.journey.includes(upd.latest),
       `实际=${panel.journey}`)
+    ok('说明里带「检查于」（结论的时效凭据）', panel.plainText.includes('检查于'),
+      `实际=${panel.plainText}`)
     ok('没有发行说明区（已是最新没有新内容可看）', panel.notesLen === 0)
     ok('没有下载区', panel.assetCount === 0)
     ok('主链接给发行历史', /\/releases$/.test(panel.linkHref), `实际=${panel.linkHref}`)
   } else {
     // unsupported / unavailable
     const expectTitle = upd.status === 'unsupported' ? '开发构建' : '查不到'
-    ok(`标题说「${expectTitle}」`, panel.title.includes(expectTitle), `标题=${panel.title}`)
+    ok(`标题说「${expectTitle}」`, panel.verdictTitle.includes(expectTitle),
+      `标题=${panel.verdictTitle}`)
     // 最关键的一条：这两种状态下绝不能出现「已是最新」
-    ok('不冒充「已是最新」', !panel.title.includes('已是最新'), `标题=${panel.title}`)
+    ok('不冒充「已是最新」', !panel.verdictTitle.includes('已是最新'),
+      `标题=${panel.verdictTitle}`)
     ok('给出了说明文字', panel.plainText.length > 5, `实际=${panel.plainText}`)
     ok('没有版本对比（无从比对的就不该摆出来）', !panel.hasJourney)
     ok('没有发行说明区', panel.notesLen === 0)
@@ -324,7 +368,7 @@ if (!panel) {
   ok('面板在视口内（下）', panel.rect.b <= panel.vh + 1, `bottom=${panel.rect.b} vh=${panel.vh}`)
   ok('面板没有把页面撑出横向滚动', panel.docScrollW <= panel.vw + 1,
     `scrollWidth=${panel.docScrollW} vw=${panel.vw}`)
-  ok('面板宽度合理（280~420）', panel.rect.w >= 280 && panel.rect.w <= 420, `宽=${panel.rect.w}`)
+  ok('面板宽度合理（380~460）', panel.rect.w >= 380 && panel.rect.w <= 460, `宽=${panel.rect.w}`)
   await shot(`panel-${upd.status}-1440`)
 }
 
@@ -334,6 +378,15 @@ await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Esca
 await sleep(350)
 ok('按 Esc 能关闭面板', !(await ev(`!!document.querySelector('.update-panel')`)))
 ok('关闭后版本号仍在', await ev(`!!document.querySelector('.sidebar .version [data-update-trigger]')`))
+// 锁背景滚动是「借」来的：关窗必须还回去，否则关掉弹窗后页面再也滚不动。
+ok('关闭后背景滚动已解锁', !(await ev(`document.body.classList.contains('detail-modal-open')`)))
+
+// ---------- 5b. 页脚「关闭」按钮也能关 ----------
+await ev(`document.querySelector('.sidebar .version [data-update-trigger]').click()`)
+await sleep(350)
+await ev(`document.querySelector('.foot-actions .btn-ghost')?.click()`)
+await sleep(350)
+ok('页脚「关闭」按钮能关闭弹窗', !(await ev(`!!document.querySelector('.update-panel')`)))
 
 // ---------- 6. 再开一次，点外面关闭，并验证 aria-expanded ----------
 await ev(`document.querySelector('.sidebar .version [data-update-trigger]').click()`)
@@ -342,12 +395,25 @@ ok('再次点击能重新打开', await until(`!!document.querySelector('.update
 ok('打开时 aria-expanded=true',
   (await ev(`document.querySelector('.sidebar .version [data-update-trigger]').getAttribute('aria-expanded')`)) === 'true')
 
-await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 900, y: 300, button: 'left', clickCount: 1 })
-await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 900, y: 300, button: 'left', clickCount: 1 })
+// 点视口右上角而不是写死的 (900,300)：那个坐标在「有更新」时会落进
+// 弹窗内部——弹窗带发行说明时高很多，同一坐标在 latest 下是遮罩、
+// 在 update 下就变成了弹窗本体，于是前者过、后者挂。
+const vp = await ev(`({
+  w: document.documentElement.clientWidth,
+  h: document.documentElement.clientHeight,
+})`)
+await send('Input.dispatchMouseEvent', {
+  type: 'mousePressed', x: vp.w - 30, y: 30, button: 'left', clickCount: 1,
+})
+await send('Input.dispatchMouseEvent', {
+  type: 'mouseReleased', x: vp.w - 30, y: 30, button: 'left', clickCount: 1,
+})
 await sleep(350)
-ok('点面板外面能关闭', !(await ev(`!!document.querySelector('.update-panel')`)))
+ok('点遮罩能关闭', !(await ev(`!!document.querySelector('.update-panel')`)))
 ok('关闭后 aria-expanded=false',
   (await ev(`document.querySelector('.sidebar .version [data-update-trigger]').getAttribute('aria-expanded')`)) === 'false')
+ok('再次关闭后背景滚动仍是解锁的',
+  !(await ev(`document.body.classList.contains('detail-modal-open')`)))
 
 // ---------- 7. 窄屏 ----------
 await send('Emulation.setDeviceMetricsOverride', {
