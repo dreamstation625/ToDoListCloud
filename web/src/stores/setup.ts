@@ -17,6 +17,8 @@ export const useSetupStore = defineStore('setup', () => {
   const bootstrapConfigured = ref(false)
   /** 新建账号时预填的时区。 */
   const defaultTimeZone = ref('')
+  /** 新建账号时预填的用户名。由服务端给，避免前端写死一份。 */
+  const defaultUsername = ref('')
 
   /**
    * 查一次状态。
@@ -29,10 +31,12 @@ export const useSetupStore = defineStore('setup', () => {
     const data = await api.get<{
       needsSetup?: boolean
       defaultTimeZone?: string
+      defaultUsername?: string
       bootstrapConfigured?: boolean
     }>('/api/v1/setup')
     needsSetup.value = data.needsSetup === true
     defaultTimeZone.value = (data.defaultTimeZone ?? '').trim()
+    defaultUsername.value = (data.defaultUsername ?? '').trim()
     bootstrapConfigured.value = data.bootstrapConfigured === true
   }
 
@@ -52,5 +56,5 @@ export const useSetupStore = defineStore('setup', () => {
     needsSetup.value = false
   }
 
-  return { needsSetup, bootstrapConfigured, defaultTimeZone, load, create, markConfigured }
+  return { needsSetup, bootstrapConfigured, defaultTimeZone, defaultUsername, load, create, markConfigured }
 })

@@ -24,7 +24,13 @@ const BASE = process.argv[2] || 'http://127.0.0.1:18192'
 const SHOTDIR = process.argv[3] || 'E:/Code/git/ToDoListCloud/build/shots-update'
 mkdirSync(SHOTDIR, { recursive: true })
 
-const PORT = 9393
+// CDP 端口用随机值而不是写死 9393。
+//
+// 写死端口最典型的失败是「拿不到 page target」——本机上 9393 被一个
+// 已经完全无关的外连占着（实测 netstat 能看到它），Chrome 绑不上，
+// 而脚本只会报一句看不出原因的话。随机取一个高位端口，冲突概率低得多，
+// 而且万一撞上也不会连累下一次运行（每次都是新的）。
+const PORT = 9400 + Math.floor(Math.random() * 400)
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const PROFILE = 'E:\\Code\\git\\ToDoListCloud\\build\\diag\\cdp-update'
 
@@ -123,7 +129,10 @@ for (let i = 0; i < 150; i++) {
 }
 const page = targets?.find((t) => t.type === 'page')
 if (!page) {
-  console.error('拿不到 page target')
+  // 把实际拿到的东西打出来：只有「拿不到」这三个字的话，排查只能靠猜
+  // ——分不清是端口没起来、被别的进程占了，还是 Chrome 根本没启动。
+  console.error(`拿不到 page target（端口 ${PORT}，targets=${targets ? targets.length : 'null'}）`)
+  if (targets) console.error(JSON.stringify(targets.map((t) => t.type), null, 0))
   chrome.kill()
   process.exit(1)
 }

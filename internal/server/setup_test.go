@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dreamstation625/ToDoListCloud/internal/auth"
 	"github.com/dreamstation625/ToDoListCloud/internal/config"
 	"github.com/dreamstation625/ToDoListCloud/internal/db"
 	"github.com/dreamstation625/ToDoListCloud/internal/server"
@@ -228,8 +229,13 @@ func TestSetupRejectsShortPassword(t *testing.T) {
 	}
 }
 
-// 空用户名要报字段级错误。
-func TestSetupRejectsEmptyUsername(t *testing.T) {
+// 用户名留空时按默认 admin 建号，**不能**报「必填」。
+//
+// 单用户自托管系统里用户名只是登录标识，没有区分身份的作用；为此把人
+// 卡在第一步（尤其是容器编排那种根本没人看着屏幕的场景）没有意义。
+// 原来这里断言的是 400「必填」，改成默认值之后语义反过来了，测试必须
+// 跟着改，否则它会保护一个已经不存在的约束。
+func TestSetupFallsBackToDefaultUsername(t *testing.T) {
 	ts, _ := newSetupServer(t, nil)
 
 	payload, _ := json.Marshal(map[string]string{
@@ -240,8 +246,55 @@ func TestSetupRejectsEmptyUsername(t *testing.T) {
 		t.Fatalf("POST /api/v1/setup: %v", err)
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusBadRequest {
-		t.Fatalf("空用户名状态 = %d，期望 400", res.StatusCode)
+	if res.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("留空用户名应回落到默认值并返回 201，实际 %d；响应 %s", res.StatusCode, b)
+	}
+
+	var body struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if body.Username != "admin" {
+		t.Fatalf("默认用户名应为 admin，实际 %q", body.Username)
+	}
+
+	// 真的能用 admin 登录——这是默认值有没有落地的唯一证据。
+	login, _ := json.Marshal(map[string]string{"username": "admin", "password": "TestPassw0rd!"})
+	loginRes, err := http.Post(ts.URL+"/api/v1/sessions", "application/json", bytes.NewReader(login))
+	if err != nil {
+		t.Fatalf("登录: %v", err)
+	}
+	defer loginRes.Body.Close()
+	if loginRes.StatusCode != http.StatusCreated {
+		t.Fatalf("用 admin 登录状态 = %d，期望 201", loginRes.StatusCode)
+	}
+}
+
+// GET /api/v1/setup 要给出默认用户名，前端据它预填。
+//
+// 前端不能自己写死 "admin"：那样命令行改成别的默认值时，页面预填的
+// 还是旧名字，用户会建出一个和文档对不上的账号。
+func TestSetupStateExposesDefaultUsername(t *testing.T) {
+	ts, _ := newSetupServer(t, nil)
+
+	body := getSetupState(t, ts.URL)
+	if body["defaultUsername"] != "admin" {
+		t.Fatalf("defaultUsername = %v，期望 admin", body["defaultUsername"])
+	}
+}
+
+// config 的默认用户名必须与 auth 的一致。
+//
+// 两处独立声明（config 不 import auth，避免配置包拉出 auth → db → sqlite
+// 的依赖链），这条断言就是唯一能保证它们不漂移的地方。漂移的表现很隐蔽：
+// env 引导建出 admin，而页面预填的是别的名字。
+func TestDefaultUsernameConsistent(t *testing.T) {
+	if config.DefaultBootstrapUsername != auth.DefaultUsername {
+		t.Fatalf("config.DefaultBootstrapUsername = %q，auth.DefaultUsername = %q，两者必须相同",
+			config.DefaultBootstrapUsername, auth.DefaultUsername)
 	}
 }
 
@@ -335,11 +388,11 @@ func TestBootstrapFromEnvNoOpWhenUnset(t *testing.T) {
 	}
 }
 
-// 配置校验：只填一半必须启动即失败，不能静默忽略。
+// 配置校验：配了用户名却没给密码，必须启动即失败。
 //
-// 这是最容易踩的一脚——只配用户名时实例会一路正常跑到设置页，
-// 看起来「env 配了但没生效」，而实际是漏了一个变量。
-func TestConfigRejectsHalfBootstrap(t *testing.T) {
+// 这是最容易踩的一脚——那种情况实例会一路正常跑到设置页，看起来
+// 「env 配了但没生效」，而实际是漏了密码。
+func TestConfigRejectsUsernameWithoutPassword(t *testing.T) {
 	t.Setenv("TODOLIST_BOOTSTRAP_USER", "someone")
 	t.Setenv("TODOLIST_BOOTSTRAP_PASSWORD", "")
 
@@ -347,8 +400,25 @@ func TestConfigRejectsHalfBootstrap(t *testing.T) {
 	if err == nil {
 		t.Fatal("只配用户名时 Load 应当报错")
 	}
-	if !strings.Contains(err.Error(), "必须同时设置") {
-		t.Errorf("错误信息没说清原因: %v", err)
+	if !strings.Contains(err.Error(), "TODOLIST_BOOTSTRAP_PASSWORD") {
+		t.Errorf("错误信息该点名缺的是哪个变量: %v", err)
+	}
+}
+
+// 反过来是合法的：只给密码，用户名回落 admin。
+//
+// 这条路是「默认用户名」对 env 引导的实际意义——容器里少配一个变量
+// 也能起来，而不是必须把 admin 抄一遍。
+func TestConfigFillsDefaultBootstrapUser(t *testing.T) {
+	t.Setenv("TODOLIST_BOOTSTRAP_USER", "")
+	t.Setenv("TODOLIST_BOOTSTRAP_PASSWORD", "EnvPassw0rd!")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("只配密码时不该报错: %v", err)
+	}
+	if cfg.BootstrapUsername != "admin" {
+		t.Fatalf("用户名应回落 admin，实际 %q", cfg.BootstrapUsername)
 	}
 }
 

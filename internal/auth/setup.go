@@ -18,6 +18,15 @@ import (
 // 让用户改输入），两者的处置完全不同。
 var ErrSetupClosed = errors.New("实例已完成初始化")
 
+// DefaultUsername 是未指定用户名时使用的默认值。
+//
+// 三个建号入口（页面设置、环境变量引导、init-user 命令）共用这一个
+// 常量，而不是各自写一份 "admin"：它们在用户看来是同一件事，散开后
+// 会出现「页面建的是 admin、命令行建的是别的」这种说不清的差异。
+//
+// 它是**默认值而不是强制值**——三个入口都允许用户改成别的名字。
+const DefaultUsername = "admin"
+
 // NeedsSetup 报告这台实例是否还没有使用者账号。
 //
 // 「有没有账号」是唯一的判据，不额外记一个「已初始化」标志位：
@@ -51,13 +60,17 @@ type SetupInput struct {
 // 没有凭据可验），所以「只跑一次」这个约束必须由数据库的 count 判断
 // 守住，而不是靠前端不显示入口。
 func (s *Service) Setup(ctx context.Context, in SetupInput) (*LoginResult, error) {
+	// 留空就按默认用户名建号，不报「必填」。
+	//
+	// 这是单用户自托管系统，用户名没有「用来区分谁是谁」的作用——
+	// 它只是一个登录标识。为此把人卡在第一步（尤其是容器编排那种
+	// 根本没人看着屏幕的场景）没有意义。
 	username := strings.TrimSpace(in.Username)
 	if username == "" {
-		return nil, apierr.New(apierr.InvalidArgument, "用户名不能为空").
-			WithFields(map[string]string{"username": "必填"})
+		username = DefaultUsername
 	}
-	// 用户名长度与字符不做过于严格的限制：这是自托管单用户系统，
-	// 用户名只用于登录，不参与 URL 或文件路径。太严只会让人卡在第一步。
+	// 用户名长度与字符不做过于严格的限制：用户名只用于登录，不参与
+	// URL 或文件路径。太严只会让人卡在第一步。
 	if len([]rune(username)) > 64 {
 		return nil, apierr.New(apierr.InvalidArgument, "用户名过长").
 			WithFields(map[string]string{"username": "最多 64 个字符"})

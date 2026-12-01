@@ -150,6 +150,10 @@ const formMode = await ev(`(() => {
     url: location.pathname,
     // 表单是否误用了登录态的文案
     hasPasswordHint: !!document.querySelector('.hint'),
+    // 用户名输入框的实际值与 placeholder
+    usernameValue: document.querySelector('#username')?.value || '',
+    usernamePlaceholder: document.querySelector('#username')?.getAttribute('placeholder') || '',
+    usernameHint: [...document.querySelectorAll('.hint')].map((n) => n.textContent.trim()).join(' | '),
   }
 })()`)
 
@@ -159,14 +163,21 @@ if (MODE === 'fresh') {
   ok('有密码长度提示', formMode.hasPasswordHint)
   ok('有时区输入框', formMode.hasTimezone)
   ok('按钮是「创建并进入」', formMode.submit.includes('创建'), `实际=${formMode.submit}`)
+  // 默认用户名：预填 admin 且可改。
+  // 断言「输入框里真的有值」而不是只看 placeholder——预填是异步的
+  // （要等 setup.load 回来），只看 placeholder 的话就算 JS 没接上也会过。
+  ok('用户名预填 admin', formMode.usernameValue === 'admin',
+    `实际=${JSON.stringify(formMode.usernameValue)}`)
+  ok('用户名提示说明了默认值', /admin/.test(formMode.usernameHint),
+    `实际=${formMode.usernameHint}`)
   await shot('fresh-setup-1440')
 
   // ---- 密码太短：必须当场提示，且不能建出账号 ----
+  // 这里刻意**不**改用户名，直接用预填的 admin 提交：预填值如果只是
+  // 视觉上有、绑定的 ref 没更新，提交时就会是空的。用预填值跑一遍
+  // 才能同时验证「看得见」和「真的带上了」。
   await ev(`(() => {
-    const u = document.querySelector('#username')
     const p = document.querySelector('#password')
-    u.value = 'owner'
-    u.dispatchEvent(new Event('input', { bubbles: true }))
     p.value = 'short'
     p.dispatchEvent(new Event('input', { bubbles: true }))
     document.querySelector('.submit').click()
@@ -191,6 +202,11 @@ if (MODE === 'fresh') {
   const entered = await until(`location.pathname === '/' && !!document.querySelector('.shell')`, 10000)
   ok('创建成功后直接进入主界面', entered,
     `当前=${await ev('location.pathname')}`)
+
+  // 建出来的账号是不是 admin——上面预填断言只证明「输入框里有值」，
+  // 这条证明「提交时真的带上了」。两者缺一，预填就是摆设。
+  const whoami = await ev(`fetch('/api/v1/me').then(r => r.json()).then(d => d.username).catch(() => '')`)
+  ok('建出的账号名是预填的 admin', whoami === 'admin', `实际=${whoami}`)
   await shot('fresh-workbench-1440')
 
   // 服务端状态必须翻转

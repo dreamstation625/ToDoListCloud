@@ -56,7 +56,7 @@ Go 服务内嵌 Vue 前端，浏览器与 REST API 共用一个地址。SQLite �
 
 </details>
 
-启动后打开 [localhost:8080](http://localhost:8080)，第一屏就是「创建你的账号」：填用户名和密码（至少 10 位），点「创建并进入」即可，建完直接进主界面。默认数据目录为当前目录下的 `data/`。
+启动后打开 [localhost:8080](http://localhost:8080)，第一屏就是「创建你的账号」：用户名预填 `admin`（可以改成别的），填个密码（至少 10 位），点「创建并进入」即可，建完直接进主界面。默认数据目录为当前目录下的 `data/`。
 
 ### Docker · Linux amd64
 
@@ -68,12 +68,14 @@ Go 服务内嵌 Vue 前端，浏览器与 REST API 共用一个地址。SQLite �
 docker run -d --name todolistcloud --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -v "$PWD/data:/data" \
-  -e TODOLIST_BOOTSTRAP_USER=owner \
+  -e TODOLIST_BOOTSTRAP_USER=admin \
   -e TODOLIST_BOOTSTRAP_PASSWORD='换成你自己的密码' \
   dreamstation625/todolistcloud:latest
 ```
 
 `TODOLIST_BOOTSTRAP_*` 让容器起来即就绪，不依赖手动开浏览器。**账号建好后可以把这两项去掉**——它们只在库里还没有账号时生效，之后每次启动都会被忽略，不会覆盖你改过的密码。不想在环境变量里放密码时，去掉这两行，直接打开页面设置。
+
+`TODOLIST_BOOTSTRAP_USER` 也可以省略，那样会建 `admin`。
 
 #### Docker Compose
 
@@ -91,7 +93,7 @@ services:
     # 首次部署可用环境变量直接建号。建好后建议删掉这两项，
     # 或者改成在页面上设置。
     environment:
-      TODOLIST_BOOTSTRAP_USER: owner
+      TODOLIST_BOOTSTRAP_USER: admin
       TODOLIST_BOOTSTRAP_PASSWORD: "换成你自己的密码"
 ```
 
@@ -101,7 +103,7 @@ services:
 docker compose up -d
 ```
 
-打开 [localhost:8080](http://localhost:8080) 使用 `owner` 和刚设置的密码登录。想固定版本时，可使用 Release 中列出的具体镜像标签。需要 Office 在线预览时，可以用仓库的 [Dockerfile.office](Dockerfile.office) 构建带 LibreOffice 的镜像。
+打开 [localhost:8080](http://localhost:8080) 使用 `admin` 和刚设置的密码登录。想固定版本时，可使用 Release 中列出的具体镜像标签。需要 Office 在线预览时，可以用仓库的 [Dockerfile.office](Dockerfile.office) 构建带 LibreOffice 的镜像。
 
 ### 命令行初始化（可选）
 
@@ -110,12 +112,12 @@ docker compose up -d
 ```bash
 read -rsp '设置管理员密码: ' TODOLIST_PASSWORD
 printf '\n'
-TODOLIST_PASSWORD="$TODOLIST_PASSWORD" ./todolistcloud init-user -username owner
+TODOLIST_PASSWORD="$TODOLIST_PASSWORD" ./todolistcloud init-user
 unset TODOLIST_PASSWORD
 ./todolistcloud serve
 ```
 
-三种方式写的是同一段逻辑，用哪一种都行；账号只认第一个创建它的，之后其余入口都会被拒绝（页面设置返回 409，命令报「已存在使用者账号」）。忘记密码用 `reset-password`。
+用户名默认 `admin`，想换就加 `-username`。三种方式写的是同一段逻辑，用哪一种都行；账号只认第一个创建它的，之后其余入口都会被拒绝（页面设置返回 409，命令报「已存在使用者账号」）。忘记密码用 `reset-password`。
 
 > **对外部署**
 >

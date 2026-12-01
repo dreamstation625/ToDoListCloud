@@ -151,7 +151,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [needsSetup, defaultTimeZone, bootstrapConfigured]
+                required: [needsSetup, defaultTimeZone, defaultUsername, bootstrapConfigured]
                 properties:
                   needsSetup:
                     type: boolean
@@ -161,6 +161,12 @@ paths:
                     type: string
                     description: 建议预填的时区，来自 `TODOLIST_TIMEZONE`
                     example: Asia/Shanghai
+                  defaultUsername:
+                    type: string
+                    description: |
+                      建议预填的用户名。由服务端给而不是前端写死，这样命令行、
+                      环境变量引导、页面设置三处的默认值永远一致。
+                    example: admin
                   bootstrapConfigured:
                     type: boolean
                     description: |
@@ -200,11 +206,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [username, password]
+              required: [password]
               properties:
                 username:
                   type: string
                   maxLength: 64
+                  description: |
+                    留空则使用默认值 `admin`。三个建号入口（页面、环境变量、
+                    `init-user`）共用同一个默认值。
                 password:
                   type: string
                   format: password
@@ -213,7 +222,7 @@ paths:
                   type: string
                   description: 留空则用 `TODOLIST_TIMEZONE`，再回落到 UTC
             example:
-              username: owner
+              username: admin
               password: correct-horse-battery
               timeZone: Asia/Shanghai
       responses:
@@ -260,7 +269,7 @@ paths:
                 username: {type: string}
                 password: {type: string, format: password}
             example:
-              username: owner
+              username: admin
               password: correct-horse-battery
       responses:
         '201':

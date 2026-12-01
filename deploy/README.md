@@ -179,12 +179,12 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 # 4. Cookie 必须带 Secure + HttpOnly，且名字是 __Host- 前缀。
 curl -s -D - -o /dev/null -H 'Content-Type: application/json' \
-  -d '{"username":"owner","password":"..."}' \
+  -d '{"username":"admin","password":"..."}' \
   https://todo.example.com/api/v1/sessions | grep -i set-cookie
 
 # 4b. 同一个实例用 HTTP 访问时，Cookie 名应换成不带前缀的 tdc_session 且无 Secure。
 curl -s -D - -o /dev/null -H 'Content-Type: application/json' \
-  -d '{"username":"owner","password":"..."}' \
+  -d '{"username":"admin","password":"..."}' \
   http://127.0.0.1:8080/api/v1/sessions | grep -i set-cookie
 
 # 5. 静态资源与 API 走同一来源，前端不应出现跨域请求。

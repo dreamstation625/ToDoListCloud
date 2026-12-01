@@ -34,6 +34,9 @@ func (s *Server) handleGetSetup(w http.ResponseWriter, r *http.Request) {
 		"needsSetup": need,
 		// 前端把时区预填进表单，用户不用自己敲 Asia/Shanghai。
 		"defaultTimeZone": s.cfg.TimeZone,
+		// 前端把用户名预填进表单。默认值由服务端给而不是前端写死，
+		// 这样命令行、env 引导、页面设置三处永远一致。
+		"defaultUsername": auth.DefaultUsername,
 		// 用 env 引导时，管理员已经配好了账号，界面就不该再引导
 		// 用户去「创建账号」——否则同一件事有两个入口，且其中一个
 		// 一提交就必然 409。
@@ -57,11 +60,12 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 字段级错误分开报，前端才能把红字标到具体那一格。
+	//
+	// 用户名不再是必填：留空就按默认 admin 建号（由 auth.Setup 兜底）。
+	// 只校验长度——超长更可能是粘贴错了东西，而不是真的想要 65 个字的名字。
 	fields := map[string]string{}
 	username := strings.TrimSpace(body.Username)
-	if username == "" {
-		fields["username"] = "必填"
-	} else if utf8.RuneCountInString(username) > 64 {
+	if utf8.RuneCountInString(username) > 64 {
 		fields["username"] = "最多 64 个字符"
 	}
 	if body.Password == "" {

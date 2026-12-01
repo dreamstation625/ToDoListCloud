@@ -65,7 +65,7 @@ TODOLIST_PUBLIC_URL=http://127.0.0.1:8080 \
 ./todolistcloud serve
 ```
 
-浏览器打开 `http://127.0.0.1:8080`。**第一次打开看到的是「创建你的账号」**：填用户名和密码（至少 10 位），点「创建并进入」，建完直接进主界面，不用再登录一次。之后打开就是正常的登录页。
+浏览器打开 `http://127.0.0.1:8080`。**第一次打开看到的是「创建你的账号」**：用户名预填 `admin`（可以改成别的），填个密码（至少 10 位），点「创建并进入」，建完直接进主界面，不用再登录一次。之后打开就是正常的登录页。
 
 > 只想先试试的话，上面三条环境变量可以全部省略，它会用当前目录下的
 > `./data` 作为数据目录、监听 `127.0.0.1:8080`。但**正式使用请显式指定数据目录**，
@@ -79,26 +79,29 @@ TODOLIST_PUBLIC_URL=http://127.0.0.1:8080 \
 **用环境变量**（推荐给 Docker / k8s）：
 
 ```bash
-TODOLIST_BOOTSTRAP_USER=owner \
-TODOLIST_BOOTSTRAP_PASSWORD='换成你自己的密码' \
-./todolistcloud serve
+TODOLIST_BOOTSTRAP_PASSWORD='换成你自己的密码' ./todolistcloud serve
 ```
 
-`serve` 启动时自检：库里没有账号就按这两项建号，起来即就绪。两项必须同时设置，
-只配一半会**启动即报错**——静默忽略的话，你会看到实例正常跑到设置页，
-却以为环境变量已经生效。
+`serve` 启动时自检：库里没有账号就建号，起来即就绪。用户名可以省略，
+会建 `admin`；想换名字就加 `TODOLIST_BOOTSTRAP_USER`。
 
-账号已存在时这两项被忽略（只记一条日志），**不会覆盖你改过的密码**。
-建完建议把它们从环境里去掉。
+只给用户名不给密码会**启动即报错**——静默忽略的话，你会看到实例正常跑到
+设置页，却以为环境变量已经生效。反过来只给密码是合法的，那正是「默认
+用户名」的意义所在。
+
+账号已存在时这项被忽略（只记一条日志），**不会覆盖你改过的密码**。
+建完建议把它从环境里去掉。
 
 **用命令行**（推荐给安装脚本 / CI）：
 
 ```bash
-./todolistcloud init-user -username owner -password '换成你自己的密码'
+./todolistcloud init-user -password '换成你自己的密码'
 ```
 
+用户名同样默认 `admin`，想换就加 `-username`。
+
 密码也可以从 `TODOLIST_PASSWORD` 读，这样不在命令行留痕。注意这个变量
-**只给命令行用**，不要留在 `serve` 的环境里——它和上面那两个引导变量
+**只给命令行用**，不要留在 `serve` 的环境里——它和上面那个引导变量
 刻意没有共用名字，就是为了避免一次忘记清理的旧变量在重启后悄悄改掉密码。
 
 **这一步只需做一次。** 账号存在数据目录里，之后升级程序不会碰它。
@@ -106,7 +109,7 @@ TODOLIST_BOOTSTRAP_PASSWORD='换成你自己的密码' \
 不会覆盖原密码。忘记密码用 `reset-password`：
 
 ```bash
-./todolistcloud reset-password -username owner -password '新密码'
+./todolistcloud reset-password -password '新密码'
 ```
 
 它会在同一台机器、同一个数据目录下改密码，并撤销所有已登录的会话。
@@ -342,7 +345,7 @@ sudo systemctl start todolistcloud
 # 登录拿 Cookie 与 CSRF 令牌
 curl -c jar.txt -X POST http://127.0.0.1:8080/api/v1/sessions \
   -H 'Content-Type: application/json' \
-  -d '{"username":"owner","password":"你的密码"}'
+  -d '{"username":"admin","password":"你的密码"}'
 
 # 取 CSRF 令牌（写请求都要带）
 CSRF=$(grep tdc_csrf jar.txt | awk '{print $7}')

@@ -43,6 +43,14 @@ func (m CookieSecureMode) String() string {
 	}
 }
 
+// DefaultBootstrapUsername 是环境变量未指定用户名时使用的默认值。
+//
+// 必须与 auth.DefaultUsername 相同。config 不 import auth（配置包被
+// 很多包引入，反过来拉一条 auth → db → sqlite 的依赖链没有好处），
+// 所以这里独立声明一份，两边一致由 setup_test.go 断言守住——那是
+// 唯一能保证它俩不漂移的地方。
+const DefaultBootstrapUsername = "admin"
+
 // Config 是实例运行所需的全部配置。
 // 只从环境变量和命令行读取，不引入配置文件格式，减少升级时的兼容负担。
 type Config struct {
@@ -80,6 +88,10 @@ type Config struct {
 	// 这让容器部署可以完全不碰命令行——镜像启动即就绪，适合
 	// docker compose / k8s 这类没法中途插一条命令的场景。
 	//
+	// 用户名留空时回落到 auth.DefaultUsername（admin），与页面设置、
+	// init-user 命令一致；密码**必须显式提供**，不从任何地方取默认值——
+	// 一个所有人皆知的默认密码比没有密码更危险。
+	//
 	// 刻意不叫 TODOLIST_PASSWORD：那个变量是 init-user / reset-password
 	// 读的，且文档里明确要求「不要留在长期运行的 serve 环境里」。两者
 	// 混用时，一次忘记清理的旧变量就会在重启后悄悄改掉密码。
@@ -107,6 +119,19 @@ func Load() (Config, error) {
 		BootstrapPassword:  env("TODOLIST_BOOTSTRAP_PASSWORD", ""),
 	}
 	c.LogDir = filepath.Join(c.DataDir, "logs")
+
+	// 配了密码但没给用户名时回落到默认 admin。
+	//
+	// 在 Load 里做而不是留到 server：这样「有没有配引导」这个问题在
+	// 整个程序里只有一个答案（BootstrapUsername != ""），消费端不必
+	// 各自再判一次「用户名空但密码有」这种情况。
+	//
+	// 这里不引入 auth 包的常量，避免 config 依赖 auth（配置包会被
+	// 很多包引入，反过来拉一条 auth → db → sqlite 的依赖链没有好处）。
+	// 两边保持一致由 setup_test.go 里的断言守住。
+	if c.BootstrapUsername == "" && c.BootstrapPassword != "" {
+		c.BootstrapUsername = DefaultBootstrapUsername
+	}
 
 	if err := c.validate(); err != nil {
 		return Config{}, err
@@ -169,13 +194,14 @@ func (c Config) validate() error {
 	if c.PublicURL != "" && !hasHTTPScheme(c.PublicURL) {
 		return fmt.Errorf("外部地址 %q 必须以 http:// 或 https:// 开头", c.PublicURL)
 	}
-	// 引导账号只填一半时必须直接报错，不能静默忽略。
+	// 引导账号的判定：只看**密码**有没有配。
 	//
-	// 这是最容易踩的一脚：只配了用户名就启动，实例会一路正常跑到
-	// 首启设置页，看起来「env 配了但没生效」；而实际的错误是漏了一个
-	// 变量。宁可在启动时就失败，也别让人去猜。
-	if (c.BootstrapUsername == "") != (c.BootstrapPassword == "") {
-		return errors.New("TODOLIST_BOOTSTRAP_USER 与 TODOLIST_BOOTSTRAP_PASSWORD 必须同时设置")
+	// 用户名留空是合法的——回落到默认 admin（见下面 normalizeBootstrap）。
+	// 只配用户名不配密码才要报错：那种情况实例会一路正常跑到首启设置页，
+	// 看起来「env 配了但没生效」，而实际的错误是漏了密码。宁可在启动时
+	// 就失败，也别让人去猜。
+	if c.BootstrapUsername != "" && c.BootstrapPassword == "" {
+		return errors.New("设置了 TODOLIST_BOOTSTRAP_USER 就必须同时设置 TODOLIST_BOOTSTRAP_PASSWORD")
 	}
 	if c.BootstrapPassword != "" && len(c.BootstrapPassword) < 10 {
 		return errors.New("TODOLIST_BOOTSTRAP_PASSWORD 至少 10 位")

@@ -26,7 +26,7 @@
  * 用户名 + IP 计的 5 次/15 分钟——用户还没开始用就被自己
  * 的尝试次数挡住了。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useMetaStore } from '@/stores/meta'
@@ -63,14 +63,34 @@ const probing = computed(() => setup.needsSetup === null)
    用户此时最常问的一句是「我装的是哪一版」，就在他看第一屏的时候回答掉。 */
 onMounted(() => {
   void meta.load()
-  /* 时区预填。needsSetup 已经由守卫查过，这里只取默认值；
+  /* 时区与用户名的预填值。needsSetup 已经由守卫查过，这里只取默认值；
      单独再查一次是因为守卫可能发生在别的入口（例如直接带 next 参数
-     进来），而它没有义务替本页记住 defaultTimeZone。 */
-  if (!setup.defaultTimeZone) {
+     进来），而它没有义务替本页记住 defaultTimeZone / defaultUsername。 */
+  if (!setup.defaultTimeZone || !setup.defaultUsername) {
     void setup.load().catch(() => undefined)
   }
-  timeZone.value = setup.defaultTimeZone
 })
+
+/**
+ * 预填。用 watch 而不是在 onMounted 里直接赋值：`setup.load()` 是异步的，
+ * 首次渲染时 defaultUsername 还是空串，直接赋值等于什么都没填。
+ *
+ * 只在创建模式下填用户名——登录表单预填一个用户名没有意义，反而会把
+ * 「别人的名字」摆在输入框里误导。用户一旦手动改过就不再覆盖：下面的
+ * 判断是「当前值为空才填」，所以编辑过之后 watch 再触发也不会动它。
+ */
+watch(
+  () => [setup.needsSetup, setup.defaultUsername, setup.defaultTimeZone] as const,
+  () => {
+    if (creating.value && !username.value && setup.defaultUsername) {
+      username.value = setup.defaultUsername
+    }
+    if (!timeZone.value && setup.defaultTimeZone) {
+      timeZone.value = setup.defaultTimeZone
+    }
+  },
+  { immediate: true },
+)
 
 async function submit() {
   error.value = ''
@@ -182,10 +202,11 @@ function describe(err: unknown): string {
             v-model="username"
             class="input"
             autocomplete="username"
-            placeholder="请输入用户名"
+            :placeholder="creating ? 'admin' : '请输入用户名'"
             autofocus
             required
           />
+          <p v-if="creating" class="hint">默认 admin，可以改成别的名字。</p>
         </div>
 
         <div class="field">
