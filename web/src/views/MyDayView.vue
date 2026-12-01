@@ -197,7 +197,14 @@ function dismissCarried() {
       </div>
     </div>
 
-    <TransitionGroup name="row" tag="div" class="groups">
+    <!-- anim-content-in：骨架屏换真实内容时淡入一下，避免「啪」地闪现。
+         加在 TransitionGroup 上而不是外层 div：TransitionGroup 自己就是
+         真实内容的分支，外层套一层会多出一个节点影响 .groups 的布局。
+
+         这里**不加 appear**：加了会让每个任务项各播一次 row-enter，
+         页面每次进入都整列错峰浮现，看多了拖沓。要的只是
+         「骨架→内容」这一次状态切换的呼吸感，由 CSS 动画承担即可。 -->
+    <TransitionGroup name="row" tag="div" class="groups anim-content-in">
       <section v-if="groups.overdue.length" class="group">
         <h2 class="group-title">
           <span>已逾期 · {{ groups.overdue.length }}</span>

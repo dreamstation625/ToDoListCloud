@@ -29,7 +29,7 @@ const MODE = process.argv[3] || 'fresh'
 const SHOTDIR = process.argv[4] || 'E:/Code/git/ToDoListCloud/build/shots-setup'
 mkdirSync(SHOTDIR, { recursive: true })
 
-const PORT = 9394
+const PORT = 9394 + Math.floor(Math.random() * 300)
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const PROFILE = 'E:\\Code\\git\\ToDoListCloud\\build\\diag\\cdp-setup'
 

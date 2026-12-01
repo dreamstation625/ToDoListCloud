@@ -354,7 +354,7 @@ function stateClass(s: string): string {
         还没有备份。
       </p>
 
-      <ul v-else class="runs">
+      <ul v-else class="runs anim-content-in">
         <li v-for="r in runs" :key="r.id" class="run" :class="stateClass(r.state)">
           <div class="run-main">
             <div class="run-top">

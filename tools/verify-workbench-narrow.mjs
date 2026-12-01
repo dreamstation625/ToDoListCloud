@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const BASE = process.argv[2] || 'http://127.0.0.1:18180'
-const PORT = 9395
+const PORT = 9395 + Math.floor(Math.random() * 300)
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const PROFILE = 'E:\\Code\\git\\ToDoListCloud\\build\\diag\\cdp-narrow'
 const USER = 'owner'

@@ -16,7 +16,7 @@ const BASE = process.argv[2] || 'http://127.0.0.1:18090'
 const SHOTDIR = process.argv[3] || 'E:/Code/git/ToDoListCloud/build/shots3'
 mkdirSync(SHOTDIR, { recursive: true })
 
-const PORT = 9336
+const PORT = 9336 + Math.floor(Math.random() * 300)
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const PROFILE = 'E:\\Code\\git\\ToDoListCloud\\build\\diag\\cdp-stage3'
 const USER = 'owner'

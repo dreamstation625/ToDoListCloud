@@ -389,7 +389,7 @@ const spanHint = computed(() => {
       <div v-if="st.loading && !st.summary" class="cards" aria-hidden="true">
         <div v-for="i in 6" :key="i" class="card sk"><span class="skeleton line" /></div>
       </div>
-      <div v-else-if="st.summary" class="cards">
+      <div v-else-if="st.summary" class="cards anim-content-in">
         <div
           v-for="c in summaryCards"
           :key="c.key"

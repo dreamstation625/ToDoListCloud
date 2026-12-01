@@ -169,12 +169,26 @@ async function markAll() {
       </p>
     </div>
 
-    <ul v-else class="list">
+    <!--
+      用 TransitionGroup 而不是普通 ul：通知是「陆续到达」的东西，
+      一次性全部出现会让列表看起来像刷新了一下、而不是「收到了几条」。
+
+      `appear` 不能省。没有它的话，TransitionGroup 只在「进入后**新增**」
+      的子项上触发过渡；而这里的通知是随页面一起挂载的——首次渲染时
+      所有条目都已经在模板里了，Vue 视为「初始内容」而不是 enter，
+      动画一次也不会跑。这一点从源码完全看不出来，是靠实测采样
+      `.note-enter-active` 抓到 0 帧才发现的。
+
+      错峰靠 :style 里的 --i（封顶 8）：不加封顶时一次拉 50 条，
+      最后一条要等 1.3 秒才开始出现，那种「越往下等越久」很糟。
+    -->
+    <TransitionGroup v-else name="note" tag="ul" class="list anim-content-in" appear>
       <li
-        v-for="n in items"
+        v-for="(n, i) in items"
         :key="n.id"
         class="item"
         :class="{ unread: !n.read }"
+        :style="{ '--i': Math.min(i, 8) }"
         @click="openNotification(n)"
       >
         <!-- 未读用左侧一枚实心圆点表示，而不是整条染色：
@@ -193,7 +207,7 @@ async function markAll() {
           </div>
         </div>
       </li>
-    </ul>
+    </TransitionGroup>
 
     <button
       v-if="store.nextCursor"
@@ -274,6 +288,38 @@ h1 {
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease);
+}
+
+/* 错峰入场：延时时长由 --i 决定（模板里封顶到 8）。
+   用 transition-delay 而不是 animation-delay：TransitionGroup 在
+   真删除/插入时也走这条路径，用 transition 能和 leave/move 复用
+   同一套缓动，不会出现「入场是弹簧、离场是线性」的割裂。 */
+.note-enter-active {
+  transition:
+    opacity var(--dur-slow) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 26ms);
+}
+
+.note-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.note-leave-active {
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.note-leave-to {
+  opacity: 0;
+}
+
+/* move 让剩余条目在一条被删掉时平滑上移，而不是瞬移。
+   没有它的话，删一条通知后下面的会「跳」一下。 */
+.note-move {
+  transition: transform var(--dur) var(--ease-out);
 }
 
 .item + .item {
