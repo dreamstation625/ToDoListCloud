@@ -302,8 +302,11 @@ async function recheck(): Promise<void> {
             <span class="to">{{ upd.version }}</span>
           </p>
 
-          <!-- 发行说明只在有更新时出现 -->
-          <div v-if="upd.status === 'update'" class="notes-scroll">
+          <!-- 发行说明只在有更新时出现。
+               外面这层只负责底部渐隐：滚动容器的 ::after 会跟着内容
+               一起滚走，必须挂在不滚动的那一层上。 -->
+          <div v-if="upd.status === 'update'" class="notes-wrap">
+            <div class="notes-scroll">
             <template v-if="blocks.length">
               <template v-for="(b, i) in blocks" :key="i">
                 <p v-if="b.kind === 'heading'" class="md-h" :class="`lv${b.level}`">
@@ -372,6 +375,7 @@ async function recheck(): Promise<void> {
               </template>
             </template>
             <p v-else class="md-p empty">这个版本没有写发行说明。</p>
+            </div>
           </div>
 
           <div v-if="upd.status === 'update' && upd.assets.length" class="assets">
@@ -449,23 +453,30 @@ async function recheck(): Promise<void> {
   background: hsl(220 20% 8% / 46%);
 }
 
-/* 560px。
+/* 640px 宽。
  *
- * 原来是 440px，注释里写着「不再加宽——正文超过这个宽度，一行读起来
- * 要回头换行」。那个理由只对**纯段落**成立，而这个弹窗里最宽的内容
- * 是发行说明中的表格与「文件名 + 大小」的下载列表：440px 下表格要么
- * 被压成流水字、要么每格都折成两三行，反而更难读。560px 让两列表格
- * 能自然地一行放下一行，正文段落也仍在舒适行宽内（约 45 个汉字）。
+ * 尺寸演进：440 → 560 → 640。第一次加宽是因为发行说明里的两列表格
+ * 在 440 下被压成流水字；560 能让表格一行放下一行，但「文件名 + 说明」
+ * 这类行仍然频繁折行，而且两列宽度接近时读起来像在扫两段独立文字。
+ * 640 让左列的长文件名基本不折，右列说明也能整句显示。
  *
- * 上限仍守在这里而不是随心放大：再宽就成一屏空行了。 */
+ * 上限守在这里而不是随心放大：再宽就成一屏空行，且正文段落超过
+ * 这个宽度要回头换行。
+ *
+ * 高度方向刻意收紧（配合下面的 padding 与 gap）：
+ * 这个弹窗是「看一眼就走」的信息窗，在 900px 高的窗口里占掉 85%
+ * 会让人误以为它是主界面。宽而矮比窄而高更适合它的内容形态。 */
 .update-panel {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
-  width: min(560px, 100%);
-  max-height: calc(100vh - var(--sp-10));
-  padding: var(--sp-5);
+  /* 12 → 10：六个间隔累积省 12px，且 10 比 12 更贴这套界面的密度 */
+  gap: 10px;
+  width: min(640px, 100%);
+  /* 高度上限从 100vh-40 收到 100vh-72：上下各留 36px 呼吸，
+     让遮罩明显露出来，弹窗不再「顶天立地」。 */
+  max-height: calc(100vh - 72px);
+  padding: var(--sp-4);
   overflow: hidden;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -473,7 +484,7 @@ async function recheck(): Promise<void> {
   box-shadow: var(--shadow-lg);
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .upd-layer {
     padding: var(--sp-3);
   }
@@ -758,17 +769,59 @@ async function recheck(): Promise<void> {
    发行说明
    --------------------------------------------------------------------------- */
 
+/* 说明区外层：只为底部渐隐而存在。
+ *
+ * 为什么不把渐隐做在 .notes-scroll 的 ::after 上：那个容器会滚，
+ * 伪元素跟着内容一起走，滚一屏遮罩就跑到中间去了。挂在不滚动、
+ * 位置相对的外层上才稳定。
+ *
+ * `min-height: 0` 不能省：flex 子项默认 min-height:auto，长内容会
+ * 拒绝收缩，渐隐层就会被撑到和内容一样高、露出下半截。
+ *
+ * `pointer-events: none` 让渐隐层不吃鼠标事件，否则它盖住的那几行
+ * 滚不动也选不中。 */
+.notes-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.notes-wrap::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 18px;
+  pointer-events: none;
+  /* 从透明到弹窗底色：提示「下面还有」，比只靠滚动条明显 */
+  background: linear-gradient(to bottom, transparent, var(--bg-elevated));
+}
+
 /* 说明区自己滚，弹窗高度有上限——发行说明可能很长，不设上限时
    页脚按钮会被顶出视口。
-   360 而不是 300：发行说明常以「## v1.0.0」加一段变更列表开头，
-   300 的时候第一屏只能看到标题和两条，让人以为内容被截断了。 */
+
+   尺寸演进：360 → 280。360 那次的理由是「300 时第一屏看不到几条」，
+   但实测 360 加上整窗其余部分，弹窗在 900px 高的窗口里到 766px，
+   占 85%，观感更像主界面而不是速览窗。
+
+   280 配合外层 `.notes-wrap::after` 的底部渐变：滚到哪儿都不会出现
+   「一行只露半截」的生硬切边，渐变本身就在说「下面还有」。所以这里
+   不必再去追行高整数倍——渐变已把半行吃成柔和过渡。 */
 .notes-scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
   flex: 1 1 auto;
-  max-height: 360px;
+  /* 280 → 232：用户要「再矮一点」。减掉的 48px 全给说明区，
+     因为它是唯一带滚动条的区块——缩小它只是让滚动条更早出现，
+     不会丢内容。232 仍能放下「## 版本号 + 三条变更 + 一个小标题」，
+     再小就连标题带两条都装不下，会让人以为内容被截断。 */
+  max-height: 232px;
   min-height: 0;
-  padding-top: var(--sp-3);
+  padding-top: var(--sp-2);
+  /* 底部留出渐隐层的高度：否则滚到底时最后一行被遮罩压掉半行 */
+  padding-bottom: 14px;
   padding-right: 4px;
   border-top: 1px solid var(--hairline);
 }
@@ -934,7 +987,16 @@ async function recheck(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  max-height: 96px;
+  /* 96 → 78。
+   *
+   * 本来想收到 72，实测翻车：三个条目各 21px、间隙 1px，理论 65px
+   * 装得下，但每行还有 1px 边框与亚像素取整，累计下来溢出 2~3px，
+   * 于是**弹窗里出现第二根滚动条**——一个速览窗带两条滚动条，比
+   * 多 6px 高度难看得多。
+   *
+   * 取 78 留 13px 余量：发行物通常就是 3 个，一屏能全看到；再多才滚。
+   * 教训是给滚动容器定高度时，别卡在「理论刚好装下」那个值上。 */
+  max-height: 78px;
   padding: 0;
   margin: 0;
   overflow-y: auto;

@@ -377,10 +377,10 @@ if (!panel) {
   ok('面板在视口内（下）', panel.rect.b <= panel.vh + 1, `bottom=${panel.rect.b} vh=${panel.vh}`)
   ok('面板没有把页面撑出横向滚动', panel.docScrollW <= panel.vw + 1,
     `scrollWidth=${panel.docScrollW} vw=${panel.vw}`)
-  // 上界从 460 放到 600：弹窗宽度从 440 加宽到 560，为的是让发行说明里的
-  // 两列表格能一行放下一行。这里仍留上界，防的是「某个改动把弹窗拉满全屏」
-  // 那种失控，而不是钉死一个具体像素。
-  ok('面板宽度合理（380~600）', panel.rect.w >= 380 && panel.rect.w <= 600, `宽=${panel.rect.w}`)
+  // 上界跟着设计走：440 → 560 → 640。这条断言改过两次了，
+  // 每次加宽都会让它假失败——**改弹窗尺寸后要 grep 一遍所有硬编码宽度**，
+  // 否则回归里会长期躺着一条「因为设计变了所以红」的噪音。
+  ok('面板宽度合理（380~700）', panel.rect.w >= 380 && panel.rect.w <= 700, `宽=${panel.rect.w}`)
   await shot(`panel-${upd.status}-1440`)
 }
 

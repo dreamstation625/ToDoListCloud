@@ -22,6 +22,10 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 
 const BASE = process.argv[2] || 'http://127.0.0.1:18501'
 const SHOTDIR = process.argv[3] || 'E:/Code/git/ToDoListCloud/build/shots-panel'
+// 账号可传，默认 admin（产品默认值）。写死过一次，结果拿 owner 实例
+// 跑时全项失败，只看输出很难想到是账号对不上。
+const USER = process.argv[4] || 'admin'
+const PASS = process.argv[5] || 'TestPassw0rd!'
 mkdirSync(SHOTDIR, { recursive: true })
 
 const PORT = 9500 + Math.floor(Math.random() * 400)
@@ -134,7 +138,7 @@ await ev(`(async () => {
   const r = await fetch('/api/v1/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', password: 'TestPassw0rd!' }),
+    body: JSON.stringify({ username: ${JSON.stringify(USER)}, password: ${JSON.stringify(PASS)} }),
   })
   return r.status
 })()`)
@@ -195,7 +199,9 @@ const state = await ev(`(() => {
   return {
     found: true,
     width: Math.round(r.width),
+    height: Math.round(r.height),
     vw: window.innerWidth,
+    vh: window.innerHeight,
     hasTableWrap: !!wrap,
     hasTable: !!table,
     thCount: document.querySelectorAll('.md-table th').length,
@@ -207,8 +213,15 @@ const state = await ev(`(() => {
 })()`)
 
 ok('弹窗出现', state.found)
-ok('弹窗宽度已加宽到 ≥ 540', state.width >= 540, `实际 ${state.width}px`)
-ok('弹窗宽度未超过 600（不失控）', state.width <= 600, `实际 ${state.width}px`)
+// 宽度 640：为的是让「长文件名 + 说明」这类两列表格不频繁折行。
+  // 上界放到 700 仍留一道闸——防的是「某个改动把弹窗拉成满屏」，
+  // 不是钉死一个具体像素（这条断言已经跟着 440→560→640 改过两次）。
+  ok('弹窗宽度已加宽到 ≥ 620', state.width >= 620, `实际 ${state.width}px`)
+  ok('弹窗宽度未超过 700（不失控）', state.width <= 700, `实际 ${state.width}px`)
+  // 高度方向：速览窗不该占掉大半个屏幕。这个断言是新加的——
+  // 之前只量宽不量高，弹窗长到 85% 屏高也没人拦。
+  ok('弹窗高度不超过视口的 78%', state.height / state.vh <= 0.78,
+    `高=${state.height} 视口=${state.vh} 占比=${Math.round(state.height / state.vh * 100)}%`)
 // 先确认发行说明区域真的有内容。没有的话，下面几条表格断言失败的原因
 // 是「拦截没生效」而不是「表格没渲染」——两者修法完全不同。
 ok('发行说明区域有内容', (state.notesText || '').length > 20,
