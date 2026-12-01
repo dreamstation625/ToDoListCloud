@@ -209,7 +209,7 @@ jobs:
           REGISTRY_IMAGE: ${{ needs.docker.outputs.image }}
         run: |
           {
-            echo "## dev 构建"
+            echo "## dev"
             echo
             echo "- 分支：\`dev\`"
             echo "- 提交：[\`${GITHUB_SHA::8}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
@@ -240,7 +240,7 @@ jobs:
             gh release delete "${RELEASE_TAG}" --yes --cleanup-tag
           fi
           gh release create "${RELEASE_TAG}" \
-            --title "dev 构建" \
+            --title "dev" \
             --notes-file notes.md \
             --prerelease \
             --target "${GITHUB_SHA}"

@@ -12,7 +12,7 @@
  *
  * 支持的范围刻意很窄——GitHub 发行说明里实际会出现的就是这几种：
  * `## 标题`、`- 列表`、`1. 有序列表`、``` 代码块 ```、`---` 分隔线、
- * 以及普通段落。行内只认 `**粗体**` 和 `` `代码` ``。
+ * 表格、以及普通段落。行内只认 `**粗体**` 和 `` `代码` ``。
  * 遇到认不出的语法就当普通文本原样显示，绝不猜。
  */
 
@@ -27,6 +27,8 @@ export type NoteBlock =
   | { kind: 'list'; ordered: boolean; items: NoteInline[][] }
   | { kind: 'code'; text: string }
   | { kind: 'divider' }
+  /** 表格。`head` 是表头，`rows` 是主体；单元格用行内片段表示以保留 `` `代码` ``。 */
+  | { kind: 'table'; head: NoteInline[][]; rows: NoteInline[][][] }
 
 /**
  * 把一行拆成行内片段。
@@ -82,6 +84,31 @@ function stripListMarker(line: string): { ordered: boolean; text: string } | nul
   const num = /^\s*\d+[.)]\s+(.*)$/.exec(line)
   if (num) return { ordered: true, text: num[1] }
   return null
+}
+
+/**
+ * 判断是否是表格的分隔行，例如 `| --- | :---: | ---: |`。
+ *
+ * 只认「每格都是若干短横线，可带对齐冒号」这一种形态。它是表格的
+ * **必要条件**：没有它，`| a | b |` 那样的单行只是普通文本，
+ * 不能凭「有竖线」就当成表格——那样会把正文里偶然出现的竖线吃掉。
+ */
+function isTableDivider(line: string): boolean {
+  const t = line.trim()
+  if (!t.includes('-')) return false
+  // 必须以竖线开头且有至少两列，才可能是表格。
+  if (!t.startsWith('|') && !t.includes('|')) return false
+  const cells = splitRow(t)
+  if (cells.length < 2) return false
+  return cells.every((c) => /^:?-{1,}:?$/.test(c.trim()))
+}
+
+/** 按竖线切一行表格，去掉首尾的空格与竖线产生的空单元。 */
+function splitRow(line: string): string[] {
+  let t = line.trim()
+  if (t.startsWith('|')) t = t.slice(1)
+  if (t.endsWith('|')) t = t.slice(0, -1)
+  return t.split('|')
 }
 
 /**
@@ -148,6 +175,28 @@ export function parseReleaseNotes(markdown: string): NoteBlock[] {
     if (h) {
       endAll()
       blocks.push({ kind: 'heading', level: h[1].length, spans: parseInline(h[2]) })
+      continue
+    }
+
+    // 表格。
+    //
+    // 判定条件是「当前行是表头，且下一行是分隔行」。只看当前行有没有
+    // 竖线是不够的：正文里写 `a | b` 这种事很正常，把它当表格会吃掉
+    // 内容。分隔行是 Markdown 表格的语法锚点，缺它就不成立。
+    if (line.includes('|') && i + 1 < lines.length && isTableDivider(lines[i + 1])) {
+      endAll()
+      const head = splitRow(line).map((c) => parseInline(c.trim()))
+      const rows: NoteInline[][][] = []
+      i += 2 // 跳过表头与分隔行
+      // 连续的非空行且含竖线，都算表格主体。遇到空行或不再含竖线即结束。
+      while (i < lines.length) {
+        const row = lines[i].trimEnd()
+        if (!row.trim() || !row.includes('|')) break
+        rows.push(splitRow(row).map((c) => parseInline(c.trim())))
+        i += 1
+      }
+      i -= 1 // 外层 for 还会 +1
+      blocks.push({ kind: 'table', head, rows })
       continue
     }
 

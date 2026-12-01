@@ -333,6 +333,35 @@ async function recheck(): Promise<void> {
                 </ol>
                 <pre v-else-if="b.kind === 'code'" class="md-code">{{ b.text }}</pre>
                 <hr v-else-if="b.kind === 'divider'" class="md-sep" />
+                <!-- 表格。外层套一个可横向滚动的容器：发行说明里的表格
+                     列数不定，窄屏上宁可让表格自己横向滚，也不要挤压正文
+                     把它变成一行流水字（那正是加表格前的老毛病）。 -->
+                <div v-else-if="b.kind === 'table'" class="md-table-wrap">
+                  <table class="md-table">
+                    <thead>
+                      <tr>
+                        <th v-for="(cell, c) in b.head" :key="c">
+                          <template v-for="(s, j) in cell" :key="j">
+                            <strong v-if="s.kind === 'strong'">{{ s.text }}</strong>
+                            <code v-else-if="s.kind === 'code'">{{ s.text }}</code>
+                            <template v-else>{{ s.text }}</template>
+                          </template>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(row, r) in b.rows" :key="r">
+                        <td v-for="(cell, c) in row" :key="c">
+                          <template v-for="(s, j) in cell" :key="j">
+                            <strong v-if="s.kind === 'strong'">{{ s.text }}</strong>
+                            <code v-else-if="s.kind === 'code'">{{ s.text }}</code>
+                            <template v-else>{{ s.text }}</template>
+                          </template>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
                 <p v-else class="md-p">
                   <template v-for="(s, j) in b.spans" :key="j">
                     <strong v-if="s.kind === 'strong'">{{ s.text }}</strong>
@@ -420,14 +449,21 @@ async function recheck(): Promise<void> {
   background: hsl(220 20% 8% / 46%);
 }
 
-/* 440px：比参考图略宽一点，因为这个弹窗在有更新时要装发行说明；
-   但不再加宽——正文超过这个宽度，一行读起来要回头换行。 */
+/* 560px。
+ *
+ * 原来是 440px，注释里写着「不再加宽——正文超过这个宽度，一行读起来
+ * 要回头换行」。那个理由只对**纯段落**成立，而这个弹窗里最宽的内容
+ * 是发行说明中的表格与「文件名 + 大小」的下载列表：440px 下表格要么
+ * 被压成流水字、要么每格都折成两三行，反而更难读。560px 让两列表格
+ * 能自然地一行放下一行，正文段落也仍在舒适行宽内（约 45 个汉字）。
+ *
+ * 上限仍守在这里而不是随心放大：再宽就成一屏空行了。 */
 .update-panel {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
-  width: min(440px, 100%);
+  width: min(560px, 100%);
   max-height: calc(100vh - var(--sp-10));
   padding: var(--sp-5);
   overflow: hidden;
@@ -813,6 +849,53 @@ async function recheck(): Promise<void> {
   margin: var(--sp-3) 0;
   background: var(--hairline);
   border: none;
+}
+
+/* 表格。发行说明里的表格主要是「文件名 / 说明」这类对照，
+   结构比排版更重要：加这张表之前，解析器不认表格语法，把
+   `| 文件 | 说明 |` 和后续几行用空格拼成一个段落，读起来是一团
+   流水字（编号与竖线全在，但看不出哪一列是什么）。
+
+   外层允许横向滚动：列数不定，窄屏上挤压正文比让表格自己滚更糟。 */
+.md-table-wrap {
+  margin: 0 0 8px;
+  overflow-x: auto;
+  /* 滚动条在浅色底上不抢注意力 */
+  scrollbar-width: thin;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+
+.md-table th,
+.md-table td {
+  padding: 5px 10px 5px 0;
+  text-align: left;
+  vertical-align: top;
+  /* 单元格里可能是长文件名，允许在任意处折行，否则整表被撑宽 */
+  overflow-wrap: anywhere;
+}
+
+.md-table th {
+  color: var(--text);
+  font-weight: 600;
+  /* 表头只加下边框，不加背景：这个弹窗已经有两层底色了 */
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.md-table tbody tr + tr td {
+  border-top: 1px solid var(--hairline);
+}
+
+.md-table th:last-child,
+.md-table td:last-child {
+  padding-right: 0;
 }
 
 /* 行内代码与粗体：说明里最常出现的两种强调 */
