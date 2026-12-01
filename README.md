@@ -119,9 +119,72 @@ unset TODOLIST_PASSWORD
 
 用户名默认 `admin`，想换就加 `-username`。三种方式写的是同一段逻辑，用哪一种都行；账号只认第一个创建它的，之后其余入口都会被拒绝（页面设置返回 409，命令报「已存在使用者账号」）。忘记密码用 `reset-password`。
 
+### 配置：全部通过环境变量
+
+程序**不读配置文件**，所有配置只有环境变量一种来源。这样做是为了升级时不背兼容包袱：没有配置文件格式要跟着版本演进，也就不存在「升级后旧配置项语义变了」这种问题。
+
+仓库与发行包里带一份 **`deploy/config.env.example`**，是 16 项配置的唯一权威清单，每项都写了为什么需要它。它是**示例**，程序不会自动读取。
+
+注意它里面有 12 项是**已赋值**的（不是注释），照抄一份直接 source 就等于接受了那些示例值——其中 `TODOLIST_DATA_DIR=/var/lib/todolistcloud` 在你机器上大概不存在。所以复制出来之后，**先把 `TODOLIST_DATA_DIR`、`TODOLIST_PUBLIC_URL`、`TODOLIST_TRUST_PROXY` 这三项改成自己的**，再让它生效：
+
+```bash
+# Linux / macOS
+cp deploy/config.env.example config.env
+# 编辑 config.env：至少改数据目录，并对齐外部地址与是否在反代后面
+set -a; . ./config.env; set +a
+./todolistcloud serve
+
+# Windows PowerShell：逐项设置，或写成启动脚本
+$env:TODOLIST_DATA_DIR = "D:\todolistcloud-data"
+.\todolistcloud.exe serve
+
+# Docker：直接当 env-file 用
+docker run --env-file config.env ...
+```
+
+日常只需要关心这几项，其余都有合理默认值：
+
+| 变量 | 默认 | 什么时候要改 |
+| --- | --- | --- |
+| `TODOLIST_DATA_DIR` | `data` | **正式使用几乎总要改**。数据库、附件、备份、日志、迁移快照全在这一个目录里，拷走它=完整迁移。建议用绝对路径 |
+| `TODOLIST_LISTEN` | `127.0.0.1:8080` | 要让局域网直连（不经反代）时才改成 `0.0.0.0:8080` |
+| `TODOLIST_PUBLIC_URL` | 空 | 对外部署时设成 `https://你的域名`，用于生成绝对链接、兜底判断 Cookie 是否加 `Secure` |
+| `TODOLIST_TRUST_PROXY` | `false` | **确实**在反向代理后面时才开。直连公网时开启，任何人都能伪造 `X-Forwarded-For` |
+| `TODOLIST_TIMEZONE` | `Asia/Shanghai` | 决定「今天」从几点开始、定时备份几点跑。必须是 IANA 名称 |
+| `TODOLIST_BOOTSTRAP_PASSWORD` | 空 | 想用环境变量建号时设；只配它就会建 `admin` |
+
+<details>
+<summary>完整 16 项一览</summary>
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `TODOLIST_DATA_DIR` | `data` | 数据根目录 |
+| `TODOLIST_LISTEN` | `127.0.0.1:8080` | HTTP 监听地址 |
+| `TODOLIST_PUBLIC_URL` | 空 | 外部访问地址，须以 `http://` 或 `https://` 开头 |
+| `TODOLIST_TRUST_PROXY` | `false` | 是否采信 `X-Forwarded-*` |
+| `TODOLIST_SECURE_COOKIE` | `auto` | Cookie 的 `Secure` 策略：`auto` / `always` / `never` |
+| `TODOLIST_TIMEZONE` | `Asia/Shanghai` | 业务时区 |
+| `TODOLIST_MAX_UPLOAD_MB` | `100` | 附件单文件上限（MB），反代的上传上限要同步改 |
+| `TODOLIST_TRASH_DAYS` | `30` | 回收站保留天数 |
+| `TODOLIST_SNAPSHOT_KEEP` | `5` | 迁移前快照保留份数（1–50），每份都是全库副本 |
+| `TODOLIST_OVERDUE_LIMIT` | `10` | 「我的一天」逾期列表默认条数 |
+| `TODOLIST_LIBREOFFICE` | 空 | LibreOffice 路径；留空则自动探测，探测不到就不启用 Office 预览 |
+| `TODOLIST_LOG_MAX_MB` | `20` | 单份日志上限（MB） |
+| `TODOLIST_LOG_BACKUPS` | `5` | 日志保留份数 |
+| `TODOLIST_BOOTSTRAP_USER` | 空 | 环境变量建号的用户名，留空建 `admin` |
+| `TODOLIST_BOOTSTRAP_PASSWORD` | 空 | 环境变量建号的密码，至少 10 位 |
+| `TODOLIST_PASSWORD` | 空 | **仅供** `init-user` / `reset-password` 命令读取，不要留在 `serve` 环境里 |
+
+</details>
+
+两个容易踩的点：
+
+- **变量名写错不会报错，会静默不生效**，然后你以为是程序没实现这个功能。改配置时对着 `config.env.example` 抄，别凭记忆拼。
+- **`TODOLIST_DATA_DIR` 的相对路径是相对进程工作目录**。做成 systemd 服务后工作目录往往不是你以为的那个，表现为「数据凭空消失」——其实是写到了另一个目录，两套数据各自在跑。
+
 > **对外部署**
 >
-> 通过 HTTPS 反向代理访问，并按需设置 `TODOLIST_PUBLIC_URL` 与 `TODOLIST_TRUST_PROXY`。配置、反向代理和升级步骤见 [部署说明](deploy/README.md)。
+> 通过 HTTPS 反向代理访问，并按需设置 `TODOLIST_PUBLIC_URL` 与 `TODOLIST_TRUST_PROXY`。反向代理完整配置、systemd 服务、升级与备份恢复步骤见 [部署说明](deploy/README.md)。
 
 ## API 与文档
 

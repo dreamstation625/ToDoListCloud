@@ -138,7 +138,57 @@ curl -s http://127.0.0.1:8080/api/v1/meta
 
 ---
 
-## 三、三个必须想清楚的选择
+## 三、配置：全部通过环境变量
+
+程序**不读配置文件**。所有配置只有环境变量一种来源，这样做是为了升级时
+不背兼容包袱——没有配置文件格式要跟着版本演进，也就不会出现「升级后旧
+配置项语义变了」。
+
+发行包里的 **`config.env.example`** 是全部 16 项的唯一权威清单，每项都写了
+为什么需要它。它是**示例**，程序不会自动读取。
+
+注意里面有 12 项是**已赋值**的（不是注释）。照抄一份直接 source 就等于接受了
+那些示例值——其中 `TODOLIST_DATA_DIR=/var/lib/todolistcloud` 在你机器上
+大概不存在，`TODOLIST_PUBLIC_URL=https://todo.example.com` 也不是你的域名。
+所以复制出来之后，**先改成自己的**再让它生效：
+
+```bash
+# Linux / macOS
+cp config.env.example config.env
+# 编辑 config.env：至少改数据目录，并对齐外部地址与是否在反代后面
+set -a; . ./config.env; set +a
+./todolistcloud serve
+
+# Windows PowerShell
+# 编辑 config.env 后用启动脚本设置，或直接逐项设置：
+$env:TODOLIST_DATA_DIR = "D:\todolistcloud-data"
+$env:TODOLIST_PUBLIC_URL = "https://todo.example.com"
+.\todolistcloud.exe serve
+
+# Docker
+docker run --env-file config.env ...
+```
+
+日常只需要关心下面六项，其余 10 项都有合理默认值：
+
+| 变量 | 默认 | 什么时候要改 |
+| --- | --- | --- |
+| `TODOLIST_DATA_DIR` | `data` | **正式使用几乎总要改**。见下一节 |
+| `TODOLIST_LISTEN` | `127.0.0.1:8080` | 要让局域网直连（不经反代）时改 |
+| `TODOLIST_PUBLIC_URL` | 空 | 对外部署时设成 `https://你的域名` |
+| `TODOLIST_TRUST_PROXY` | `false` | 确实在反向代理后面时才开 |
+| `TODOLIST_TIMEZONE` | `Asia/Shanghai` | 要换时区时 |
+| `TODOLIST_BOOTSTRAP_PASSWORD` | 空 | 想用环境变量建号时 |
+
+其余 10 项（回收站天数、快照保留份数、附件上限、日志轮转、Office 路径等）
+都在 `config.env.example` 里逐条注释说明，需要时再去翻，不用背。
+
+**变量名写错不会报错，会静默不生效**——然后你以为是程序没实现这个功能。
+改配置时对着 `config.env.example` 抄，别凭记忆拼。
+
+---
+
+## 四、三个必须想清楚的选择
 
 ### 数据目录放在哪
 
@@ -179,7 +229,7 @@ Cookie 的 `Secure` 标记由 `TODOLIST_SECURE_COOKIE` 控制，默认 `auto`—
 
 ---
 
-## 四、Office 文档预览（可选）
+## 五、Office 文档预览（可选）
 
 预览 `.docx`/`.xlsx`/`.pptx` 需要本机有 LibreOffice：
 
@@ -207,7 +257,7 @@ curl -s http://127.0.0.1:8080/api/v1/meta | grep -o '"officePreview":[a-z]*'
 
 ---
 
-## 五、装成系统服务
+## 六、装成系统服务
 
 ### Linux（systemd）
 
@@ -252,7 +302,7 @@ sudo journalctl -u todolistcloud -f
 
 ---
 
-## 六、升级
+## 七、升级
 
 ```bash
 # 1. 停服务
@@ -305,7 +355,7 @@ sudo systemctl start todolistcloud
 
 ---
 
-## 七、备份与恢复
+## 八、备份与恢复
 
 程序自己管这件事，不需要你额外写脚本：
 
@@ -336,7 +386,7 @@ sudo systemctl start todolistcloud
 
 ---
 
-## 八、API
+## 九、API
 
 `openapi.yaml` 是完整的 OpenAPI 3.1 规范，含认证、日期类型、分页、
 错误码与请求示例。可以直接导入 Postman / Insomnia，或用于生成客户端。
@@ -364,7 +414,7 @@ Cookie，再把它原样放进请求头。少了它会得到 403，这是设计�
 
 ---
 
-## 九、常见问题
+## 十、常见问题
 
 **登录返回 201，但立刻跳回登录页。**
 Cookie 被浏览器丢弃了。纯 HTTP 部署却把 `TODOLIST_SECURE_COOKIE` 设成了
@@ -390,7 +440,7 @@ LibreOffice 没装或没探测到。用 `/api/v1/meta` 看 `officePreview` 是�
 
 ---
 
-## 十、许可证
+## 十一、许可证
 
 GNU Affero General Public License v3.0（AGPL-3.0）。完整文本见发行包里的
 `LICENSE`。简单说：自己用、内部用都不受限制；如果你把它改造成对外提供的

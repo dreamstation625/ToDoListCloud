@@ -20,6 +20,10 @@ Caddy 的最大优势是自动申请并续期证书，不需要手工处理 cert
 
 ## 二、应用侧配置
 
+反代部署只需要下面四项。**全部 16 项配置的权威清单在
+[`config.env.example`](config.env.example)**，每项都写了为什么需要它；
+本页只展开与反向代理相关的部分。
+
 ```bash
 TODOLIST_LISTEN=127.0.0.1:8080
 TODOLIST_PUBLIC_URL=https://todo.example.com
