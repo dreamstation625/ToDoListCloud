@@ -17,6 +17,10 @@ on:
 
 permissions:
   contents: write
+  # gha 类型缓存用 GitHub Actions 的缓存服务，需要 actions 权限读写。
+  # 少了它 cache-to 会静默写入失败（日志里只有一句 warning），
+  # 表现为缓存永远命中不了、还查不出原因。
+  actions: write
 
 # dev 连续推送只保留最后一轮，避免旧提交的镜像覆盖新的。
 concurrency:
@@ -156,30 +160,55 @@ jobs:
           echo "previous_digest=${prev}" >> "$GITHUB_OUTPUT"
           echo "覆盖前的 dev digest: ${prev:-（无）}"
 
+      # 构建并推送，带 429 退避重试。
+      #
+      # 为什么要在步骤内重试：GitHub Actions 用共享出口 IP，Docker Hub
+      # 按 IP 计配额。撞上 429 时 `load metadata for alpine:3.22` 直接
+      # 失败，整条流水线变红。2026-12-02 十分钟内连续三次都是这个原因，
+      # 而同期从本机查配额是 1499/1500 充足——限的是 runner 的 IP，
+      # 不是全局。历史上（8cf11d6 那次）也出现过，过一段时间自行恢复。
+      #
+      # 用 `docker buildx build` 而不是 build-push-action：后者是
+      # action，没法在它内部循环。这里手工调同样参数，并把 gha 缓存
+      # 带上（cache-from/to 用 --cache-* 传）。
+      #
+      # 退避 30s / 90s / 180s，最多 4 次。总等待上限约 5 分钟——
+      # 限流窗口有时长达十几分钟，等不到就照实失败，让人知道要看一眼。
       - name: 构建并推送
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64
-          tags: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.DOCKER_DEV_TAG }}
-          provenance: false
-          # 缓存基础镜像层。起因是 2026-12-02 两次连续构建都失败在
-          # `load metadata for docker.io/library/alpine:3.22` 的
-          # 429 Too Many Requests —— GitHub Actions 是共享出口 IP，
-          # Docker Hub 按 IP 计匿名/低额度配额，同一时段别的任务把额度
-          # 用光，本地就拉不到基础镜像的 manifest。
-          #
-          # 缓存不能根治限流（首次仍需解析元数据），但能让后续构建复用
-          # 已下载的层，少一次对 Docker Hub 的往返，显著降低撞限流的概率。
-          # 顺带把 buildx 的整体构建时间压下来。
-          cache-from: type=gha,scope=todolistcloud
-          cache-to: type=gha,mode=max,scope=todolistcloud
-          labels: |
-            org.opencontainers.image.title=ToDoListCloud
-            org.opencontainers.image.version=dev
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+        env:
+          IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          TAG: ${{ env.DOCKER_DEV_TAG }}
+          REVISION: ${{ github.sha }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -uo pipefail
+          delays=(30 90 180)
+          for attempt in 1 2 3 4; do
+            echo "── 构建尝试 ${attempt}/4 ──"
+            if docker buildx build \
+              --file Dockerfile \
+              --platform linux/amd64 \
+              --tag "${IMAGE}:${TAG}" \
+              --cache-from type=gha,scope=todolistcloud \
+              --cache-to type=gha,mode=max,scope=todolistcloud \
+              --label "org.opencontainers.image.title=ToDoListCloud" \
+              --label "org.opencontainers.image.version=dev" \
+              --label "org.opencontainers.image.revision=${REVISION}" \
+              --label "org.opencontainers.image.source=${SOURCE}" \
+              --provenance=false \
+              --push \
+              . ; then
+              echo "构建成功（第 ${attempt} 次尝试）"
+              exit 0
+            fi
+            if [ "${attempt}" -eq 4 ]; then
+              echo "::error::4 次尝试均失败。最后若仍是 429 Too Many Requests，说明 runner 出口 IP 被 Docker Hub 限流，等限流窗口过去后重跑即可。"
+              exit 1
+            fi
+            d="${delays[$((attempt-1))]}"
+            echo "::warning::第 ${attempt} 次失败，${d}s 后重试"
+            sleep "${d}"
+          done
 
       - name: 清理悬空镜像
         # 这里**不再** continue-on-error。旧版把失败吞掉，导致每覆盖推一次

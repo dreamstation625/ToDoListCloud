@@ -19,6 +19,8 @@ on:
 
 permissions:
   contents: write
+  # gha 缓存需要 actions 权限；缺了 cache-to 会静默失败
+  actions: write
 
 env:
   GO_VERSION: "1.27.3"
@@ -237,29 +239,47 @@ jobs:
           echo "覆盖前的 latest digest: ${prev:-（无）}"
 
       # 只推 latest 与精确版本号，不推浮动标签，避免旧 digest 被永久引用而无法清理。
+      #
+      # 带 429 退避重试，理由见 dev-release.yml 同名步骤的长注释。
+      # 正式发布尤其需要：这一步红了会让「发布 Release」被 skip，
+      # v1.1.0 就是这么整版没产物的。wait 上限约 5 分钟，等不到就
+      # 照实失败并给出「等限流窗口过去再重跑」的提示，不静默重试到超时。
       - name: 构建并推送
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64
-          tags: |
-            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
-            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
-          # 关闭 provenance：附加证明会让镜像索引多出额外清单，
-          # digest 不再等于构建产物本身，后续按 digest 清理会失效。
-          provenance: false
-          # 与 dev-release.yml 同样加 gha 缓存。正式发布更不能因为
-          # Docker Hub 429（共享 IP 配额被同段其他任务用光）而失败——
-          # 那种失败会直接导致 Release 被 skip，v1.1.0 就是这样整版
-          # 没产物的。缓存让后续构建复用已下载的基础镜像层。
-          cache-from: type=gha,scope=todolistcloud
-          cache-to: type=gha,mode=max,scope=todolistcloud
-          labels: |
-            org.opencontainers.image.title=ToDoListCloud
-            org.opencontainers.image.version=${{ github.ref_name }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+        env:
+          IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          TAG: ${{ github.ref_name }}
+          REVISION: ${{ github.sha }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -uo pipefail
+          delays=(30 90 180)
+          for attempt in 1 2 3 4; do
+            echo "── 构建尝试 ${attempt}/4 ──"
+            if docker buildx build \
+              --file Dockerfile \
+              --platform linux/amd64 \
+              --tag "${IMAGE}:latest" \
+              --tag "${IMAGE}:${TAG}" \
+              --cache-from type=gha,scope=todolistcloud \
+              --cache-to type=gha,mode=max,scope=todolistcloud \
+              --label "org.opencontainers.image.title=ToDoListCloud" \
+              --label "org.opencontainers.image.version=${TAG}" \
+              --label "org.opencontainers.image.revision=${REVISION}" \
+              --label "org.opencontainers.image.source=${SOURCE}" \
+              --provenance=false \
+              --push \
+              . ; then
+              echo "构建成功（第 ${attempt} 次尝试）"
+              exit 0
+            fi
+            if [ "${attempt}" -eq 4 ]; then
+              echo "::error::4 次尝试均失败。若最后仍是 429 Too Many Requests，说明 runner 出口 IP 被 Docker Hub 限流，等窗口过去后重跑本工作流即可；已发布的产物不受影响。"
+              exit 1
+            fi
+            d="${delays[$((attempt-1))]}"
+            echo "::warning::第 ${attempt} 次失败，${d}s 后重试"
+            sleep "${d}"
+          done
 
       # 覆盖后旧 digest 已无标签指向，可以删除。
       # 若它还被历史版本标签引用，脚本会先按标签比对并跳过，不算失败。
