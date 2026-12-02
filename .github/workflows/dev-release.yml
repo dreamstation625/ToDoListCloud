@@ -164,6 +164,17 @@ jobs:
           platforms: linux/amd64
           tags: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.DOCKER_DEV_TAG }}
           provenance: false
+          # 缓存基础镜像层。起因是 2026-12-02 两次连续构建都失败在
+          # `load metadata for docker.io/library/alpine:3.22` 的
+          # 429 Too Many Requests —— GitHub Actions 是共享出口 IP，
+          # Docker Hub 按 IP 计匿名/低额度配额，同一时段别的任务把额度
+          # 用光，本地就拉不到基础镜像的 manifest。
+          #
+          # 缓存不能根治限流（首次仍需解析元数据），但能让后续构建复用
+          # 已下载的层，少一次对 Docker Hub 的往返，显著降低撞限流的概率。
+          # 顺带把 buildx 的整体构建时间压下来。
+          cache-from: type=gha,scope=todolistcloud
+          cache-to: type=gha,mode=max,scope=todolistcloud
           labels: |
             org.opencontainers.image.title=ToDoListCloud
             org.opencontainers.image.version=dev

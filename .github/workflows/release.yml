@@ -249,6 +249,12 @@ jobs:
           # 关闭 provenance：附加证明会让镜像索引多出额外清单，
           # digest 不再等于构建产物本身，后续按 digest 清理会失效。
           provenance: false
+          # 与 dev-release.yml 同样加 gha 缓存。正式发布更不能因为
+          # Docker Hub 429（共享 IP 配额被同段其他任务用光）而失败——
+          # 那种失败会直接导致 Release 被 skip，v1.1.0 就是这样整版
+          # 没产物的。缓存让后续构建复用已下载的基础镜像层。
+          cache-from: type=gha,scope=todolistcloud
+          cache-to: type=gha,mode=max,scope=todolistcloud
           labels: |
             org.opencontainers.image.title=ToDoListCloud
             org.opencontainers.image.version=${{ github.ref_name }}
