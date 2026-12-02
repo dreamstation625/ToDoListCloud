@@ -1006,7 +1006,15 @@ h1 {
 }
 
 /* 列表项的进出。删除/完成时行会「收回」，新增时从上往下展开，
-   比整块重绘更能让人看清发生了什么。 */
+   比整块重绘更能让人看清发生了什么。
+
+   三条曲线各司其职，这是「有物理感」与「只是会动」的分界：
+     进入  ease-out  从上方落下 → 逐渐减速 → 落定
+     离开  ease-in   向右滑走 → 逐渐加速 → 干脆消失
+     让位  ease-out  被挤开的行迅速归位，不拖泥带水
+
+   原来进入用 ease-out 是对的，但离开也用 --ease（settle，两头都慢），
+   一行被删掉时会「软软地」消失，缺少离场该有的决断感。 */
 .row-enter-active {
   transition:
     opacity var(--dur) var(--ease-out),
@@ -1016,9 +1024,10 @@ h1 {
 .row-leave-active {
   position: absolute;
   width: 100%;
+  /* 离场略快于入场：用户的注意力已经移到下一件事上了 */
   transition:
-    opacity var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    opacity var(--motion-hover) var(--ease-in),
+    transform var(--motion-hover) var(--ease-in);
 }
 
 .row-enter-from {
@@ -1031,8 +1040,10 @@ h1 {
   transform: translateX(10px);
 }
 
+/* 排序移动：被挤开的行是「被动让位」，落定要果断。
+   用 ease-out 而不是 settle，连续上移三四行时才不会显得拖沓。 */
 .row-move {
-  transition: transform var(--dur) var(--ease);
+  transition: transform var(--dur-slow) var(--ease-out);
 }
 
 .more {

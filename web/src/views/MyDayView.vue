@@ -431,9 +431,32 @@ h1 {
   flex-direction: column;
 }
 
+/* ---------------------------------------------------------------------------
+   分组编排（stagger）
+   ---------------------------------------------------------------------------
+   内容不是「一起出现」，而是按视觉顺序依次落位。这是获奖级作品与普通
+   页面的主要差别之一：人眼会顺着顺序读，编排等于替读者排好了阅读节奏。
+
+   用 nth-child 而不是在模板里塞 :style 索引：
+     - 不引入响应式开销（分组数量变化时不必重算）；
+     - 分组上限就是 4~5 个，写死足够，比 v-for 索引更直观。
+
+   延迟 0/55/110/165ms，步长 55ms——比通知列表的 26ms 大，因为分组
+   是「块」级元素，步长太小会看不出先后。封顶 5 个：再多的话第 6 个
+   要等 275ms，反而显得慢。
+
+   只做 opacity + 6px 位移，不做横向：纵向单栏页横向位移会让人以为
+   页面在左右晃。 */
 .group {
   margin-bottom: var(--sp-5);
+  animation: stagger-rise var(--dur-slow) var(--ease-out) both;
 }
+
+.group:nth-child(1) { animation-delay: 0ms; }
+.group:nth-child(2) { animation-delay: 55ms; }
+.group:nth-child(3) { animation-delay: 110ms; }
+.group:nth-child(4) { animation-delay: 165ms; }
+.group:nth-child(5) { animation-delay: 220ms; }
 
 .group-title {
   display: flex;
@@ -490,9 +513,10 @@ h1 {
 }
 
 .row-leave-active {
+  /* 离场加速（ease-in）而不是 settle：物件要走，干脆比缠绵好看 */
   transition:
-    opacity var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    opacity var(--motion-hover) var(--ease-in),
+    transform var(--motion-hover) var(--ease-in);
 }
 
 .row-enter-from {
@@ -506,7 +530,8 @@ h1 {
 }
 
 .row-move {
-  transition: transform var(--dur) var(--ease);
+  /* 被动让位要果断落定，settle 曲线连续移动时会显得拖沓 */
+  transition: transform var(--dur-slow) var(--ease-out);
 }
 
 /* ---- 空状态 ---- */

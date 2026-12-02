@@ -248,10 +248,16 @@ function onContextMenu(ev: MouseEvent) {
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-full);
   color: var(--accent-contrast);
+  /* 拆成两组速度，这是微交互的关键：
+   *   颜色走 hover 速度（140ms）——颜色变化慢一点才显得柔；
+   *   transform 走 tap 速度（90ms）——按下必须「立刻」，150ms 的
+   *   按压延迟手指是能感觉到的，表现为「点了没反应」。
+   * 原来三者共用 --dur-fast，按下和变色一样慢，就是那种说不清
+   * 但能感觉到的「钝」。 */
   transition:
-    background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    background-color var(--motion-hover) var(--ease),
+    border-color var(--motion-hover) var(--ease),
+    transform var(--motion-tap) var(--ease-out);
 }
 
 .check:hover {
@@ -260,9 +266,12 @@ function onContextMenu(ev: MouseEvent) {
   transform: scale(1.1);
 }
 
-.check:active {
-  transform: scale(0.92);
-}
+  /* 按下比抬起更快：手指压下去时就该立刻看到回应。
+     抬起时走 .check 里的 90ms，自然回弹。 */
+  .check:active {
+    transition-duration: 60ms;
+    transform: scale(0.9);
+  }
 
 .done .check {
   background: var(--success);

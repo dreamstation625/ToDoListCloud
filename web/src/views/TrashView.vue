@@ -489,9 +489,10 @@ h1 {
 }
 
 .row-leave-active {
+  /* 离场加速（ease-in）而不是 settle：物件要走，干脆比缠绵好看 */
   transition:
-    opacity var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    opacity var(--motion-hover) var(--ease-in),
+    transform var(--motion-hover) var(--ease-in);
 }
 
 .row-enter-from {
@@ -505,7 +506,8 @@ h1 {
 }
 
 .row-move {
-  transition: transform var(--dur) var(--ease);
+  /* 被动让位要果断落定，settle 曲线连续移动时会显得拖沓 */
+  transition: transform var(--dur-slow) var(--ease-out);
 }
 
 @media (max-width: 640px) {

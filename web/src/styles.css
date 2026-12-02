@@ -142,16 +142,51 @@
     'SF Mono', 'Cascadia Mono', 'JetBrains Mono', 'Consolas', 'Liberation Mono', monospace;
 
   /* ---- 动效 ----
-     settle：快进慢出，物件「落定」的手感。全站主曲线。
-     spring：带一点过冲，用于完成勾选这类需要一点愉悦感的动作。 */
+   *
+   * 分两层：**曲线**（怎么动）与**时长**（动多久），二者按属性类型配对，
+   * 不再混用同一个值。原来全站 163 处都是 --dur-fast，颜色、位移、
+   * 缩放、阴影共用一个速度，结果是「什么都在动，但没有轻重」——
+   * 这正是廉价感最常见的来源。
+   *
+   * 曲线的分工：
+   *   --ease        settle，快进慢出。用于**颜色、阴影、边框**这类
+   *                 不涉及空间移动的变化。观感是「平稳过渡」。
+   *   --ease-out    decelerate，前快后慢。用于**进入**的位移与缩放：
+   *                 物件从外面来，落定时自然减速。
+   *   --ease-in     accelerate，前慢后快。用于**离开**：物件要走了，
+   *                 加速离场比匀速更干脆（人眼对离场要求更低的注意力）。
+   *   --ease-spring 轻过冲。只给「完成、确认」这类值得一点愉悦的动作，
+   *                 滥用会让工具显得轻浮。
+   *
+   * 时长的分工（按物理量级，不是按快慢）：
+   *   instant 90ms   感知阈值内的即时反馈：按下、选中、勾选。
+   *                  超过 100ms 就会被感觉成「有延迟」。
+   *   fast    140ms  小面积颜色/阴影：悬停、聚焦环。
+   *   base    200ms  小位移：图标旋转、行列轻微移动。
+   *   slow    300ms  中等面积展开/收起、弹层进入。
+   *   slower  460ms  大面积或需要被看清的过程：页面切换、抽屉。
+   *
+   * 为什么不用更慢的值：这个工具用户每天开几十次，动效总时长每增加
+   * 100ms，一天下来就是几十秒的等待感。获奖级网站的「高级感」来自
+   * **节奏差异**而非整体变慢。 */
   --ease: cubic-bezier(0.22, 0.78, 0.28, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.55, 0.06, 0.68, 0.19);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
   --dur-instant: 90ms;
-  --dur-fast: 150ms;
-  --dur: 220ms;
-  --dur-slow: 340ms;
-  --dur-slower: 520ms;
+  --dur-fast: 140ms;
+  --dur: 200ms;
+  --dur-slow: 300ms;
+  --dur-slower: 460ms;
+
+  /* 语义化别名：让调用处写意图而不是写数字。
+     新代码优先用这组，老代码的 --dur-* 保留兼容。 */
+  --motion-tap: var(--dur-instant);        /* 按下、勾选 */
+  --motion-hover: var(--dur-fast);         /* 悬停、聚焦 */
+  --motion-move: var(--dur);               /* 位移、旋转 */
+  --motion-expand: var(--dur-slow);        /* 展开、收起 */
+  --motion-page: var(--dur-slower);        /* 页面级 */
 
   --sidebar-w: 236px;
   /*
@@ -492,10 +527,13 @@ textarea.input {
   font-weight: 550;
   letter-spacing: 0.002em;
   white-space: nowrap;
+  /* 颜色/阴影走 hover 速度，位移走 tap 速度——按下要立刻有回应。
+   * 三者同速是之前最明显的一处「钝感」：按钮按下去 150ms 才开始
+   * 下沉，手指已经离开了，回弹和按压撞在一起，看起来像没按准。 */
   transition:
-    background-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    background-color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease),
+    transform var(--motion-tap) var(--ease-out);
 }
 
 .btn:hover:not(:disabled) {
@@ -509,7 +547,10 @@ textarea.input {
 .btn:active:not(:disabled) {
   background: var(--accent-active);
   box-shadow: inset 0 1px 3px hsl(220 30% 8% / 22%);
-  transform: translateY(0.5px) scale(0.988);
+  /* 按下瞬时生效（60ms），抬起时才走 90ms 回弹。
+     压下去必须比弹回来快——这是所有真实按键的共同特征。 */
+  transition-duration: 60ms;
+  transform: translateY(0.5px) scale(0.98);
 }
 
 .btn:disabled {
@@ -698,6 +739,21 @@ textarea.input {
   from {
     opacity: 0;
     transform: translateY(7px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 编排入场：比 fade-rise 位移更小（4px）。
+   分组是块级元素，位移大了整页会「晃」；4px 只够让眼睛察觉
+   「这一块刚刚落位」，不构成视觉负担。 */
+@keyframes stagger-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 
   to {
