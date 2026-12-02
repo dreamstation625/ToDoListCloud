@@ -85,12 +85,34 @@ Go 服务内嵌 Vue 前端，浏览器与 REST API 共用一个地址。SQLite �
 > docker run --user "$(id -u):$(id -g)" -v "$PWD/data:/data" ...
 > ```
 >
+> `$(id -u)` 由 shell 当场执行，拿到的一定是你真实的 UID。
+>
 > 目录归你所有，容器也用你的身份跑，两边自然对得上。
 > 前提：程序所有写入都只在 `TODOLIST_DATA_DIR` 之内（已核实——
 > 数据库、附件、预览缓存、备份、快照、临时文件全部在其下），
 > 不碰 HOME，也不需要在镜像内建用户，所以换 UID 没有副作用。
 > 注意：镜像内 `app` 用户只是为了给出一个默认的非 root 身份，
 > 换掉它不影响功能。
+>
+> ⚠️ **Compose 里不要写 `user: "${UID:-1000}"`**。`UID` 是 bash 的
+> 内建只读变量，**没有导出到环境**，`docker compose` 读不到它，
+> 会静默取默认值 `1000`——如果你的 UID 不是 1000，或者目录属于
+> root，就会得到这个报错：
+>
+> ```
+> 错误: 创建目录 /data/attachments: mkdir /data/attachments: permission denied
+> ```
+>
+> Compose 要传 UID，只有两种可靠办法：写死数字，或在 `.env` 里显式
+> 声明（compose 会读 `.env`）：
+>
+> ```bash
+> printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+> ```
+>
+> ```yaml
+> user: "${APP_UID}:${APP_GID}"
+> ```
 >
 > **③ 手动交权（需要 `sudo`）**
 >
@@ -99,6 +121,8 @@ Go 服务内嵌 Vue 前端，浏览器与 REST API 共用一个地址。SQLite �
 > ```
 >
 > 适合希望数据固定由某个 daemon 账号持有、或已在用配置管理工具的场景。
+> 如果 `./data` 是 root 建的（比如放在 `/data/docker/` 这类需要 root
+> 的路径下），这一条是最直接的解法。
 
 示例将宿主机的 `./data` 挂载到容器的 `/data`。
 
@@ -139,20 +163,42 @@ services:
 
 在 `compose.yaml` 所在目录执行。
 
-`./data` 是绑定挂载，默认会遇到属主不匹配。不想 `sudo chown` 的话，
-在服务里加一行 `user:` 让容器用你的身份运行（见上方方案②）：
+`./data` 是绑定挂载，默认会遇到属主不匹配。有两种处理方式：
+
+**用命名卷（推荐，权限自动正确）**
 
 ```yaml
 services:
   todolistcloud:
     image: dreamstation625/todolistcloud:latest
-    # 用宿主机当前用户运行，绑定挂载的 ./data 就不需要 chown
-    user: "${UID:-1000}:${GID:-1000}"
-    ...
+    volumes:
+      - todolistcloud-data:/data
+volumes:
+  todolistcloud-data:
 ```
 
-或者把 `volumes` 换成命名卷 `- todolistcloud-data:/data`，并在文件末尾声明
-`volumes:\n  todolistcloud-data:`。
+**坚持用 `./data`，就让容器用你的身份运行**
+
+注意 `UID` 不是导出的环境变量，必须走 `.env`（详见上方方案②的说明）：
+
+```bash
+printf 'APP_UID=%s\nAPP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+```
+
+```yaml
+services:
+  todolistcloud:
+    image: dreamstation625/todolistcloud:latest
+    user: "${APP_UID}:${APP_GID}"
+    volumes:
+      - ./data:/data
+```
+
+若 `./data` 已被 root 创建（例如放在需要 sudo 的路径下），先交权更省事：
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" ./data
+```
 
 ```bash
 docker compose up -d
