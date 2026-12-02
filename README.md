@@ -60,7 +60,47 @@ Go 服务内嵌 Vue 前端，浏览器与 REST API 共用一个地址。SQLite �
 
 ### Docker · Linux amd64
 
-示例将宿主机的 `./data` 挂载到容器的 `/data`，请确保该目录已存在，并允许容器用户 `10001:10001` 写入。
+> **数据目录的权限**
+>
+> 容器以非 root 的 `uid=10001(app)` 运行。镜像里的 `/data` 本身已经属于
+> `10001:10001`（Dockerfile 用 `adduser -h /data` 建的），但
+> `-v /宿主机路径:/data` 会**用宿主机目录覆盖它**——覆盖后属主变成宿主机
+> 那个目录的创建者（root 或你自己的账号），10001 写不进去，
+> 启动时会报数据库打不开。
+>
+> 有三种做法，**前两种都不需要 chown**：
+>
+> **① 用命名卷（最省事，推荐）**
+>
+> ```bash
+> docker run -v todolistcloud-data:/data ...
+> ```
+>
+> Docker 创建卷时会自动继承镜像里 `/data` 的属主，权限天生就对。
+> 代价：不能直接用宿主机文件管理器翻数据，备份走容器内备份或 `docker cp`。
+>
+> **② 让容器以自己的 UID 运行（想用绑定挂载又不想 chown）**
+>
+> ```bash
+> docker run --user "$(id -u):$(id -g)" -v "$PWD/data:/data" ...
+> ```
+>
+> 目录归你所有，容器也用你的身份跑，两边自然对得上。
+> 前提：程序所有写入都只在 `TODOLIST_DATA_DIR` 之内（已核实——
+> 数据库、附件、预览缓存、备份、快照、临时文件全部在其下），
+> 不碰 HOME，也不需要在镜像内建用户，所以换 UID 没有副作用。
+> 注意：镜像内 `app` 用户只是为了给出一个默认的非 root 身份，
+> 换掉它不影响功能。
+>
+> **③ 手动交权（需要 `sudo`）**
+>
+> ```bash
+> mkdir -p ./data && sudo chown -R 10001:10001 ./data
+> ```
+>
+> 适合希望数据固定由某个 daemon 账号持有、或已在用配置管理工具的场景。
+
+示例将宿主机的 `./data` 挂载到容器的 `/data`。
 
 #### Docker run
 
@@ -98,6 +138,21 @@ services:
 ```
 
 在 `compose.yaml` 所在目录执行。
+
+`./data` 是绑定挂载，默认会遇到属主不匹配。不想 `sudo chown` 的话，
+在服务里加一行 `user:` 让容器用你的身份运行（见上方方案②）：
+
+```yaml
+services:
+  todolistcloud:
+    image: dreamstation625/todolistcloud:latest
+    # 用宿主机当前用户运行，绑定挂载的 ./data 就不需要 chown
+    user: "${UID:-1000}:${GID:-1000}"
+    ...
+```
+
+或者把 `volumes` 换成命名卷 `- todolistcloud-data:/data`，并在文件末尾声明
+`volumes:\n  todolistcloud-data:`。
 
 ```bash
 docker compose up -d
