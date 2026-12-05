@@ -83,7 +83,7 @@ volumes:
 
 - **公网访问**。先在本机创建账号，再配置 HTTPS 反向代理。见 [部署说明](deploy/README.md)。
 - **配置与自动初始化**。数据路径、启动环境、`TODOLIST_BOOTSTRAP_PASSWORD` 和 `init-user` 见 [配置示例](deploy/config.env.example)和 [发行包手册](deploy/dist-readme.md)。
-- **Office 预览**。二进制装本机 LibreOffice 即可自动识别。Docker 用 `*-office` 标签的镜像（内置 LibreOffice 与中文字体，解压约 1.1 GB；主镜像不含此能力，仅 11 MB）。见 [发行包手册](deploy/dist-readme.md)。
+- **Office 预览**。二进制可使用本机 LibreOffice。Docker 可按需构建 [Office 镜像](Dockerfile.office)。
 
 ## API 与文档
 

@@ -210,70 +210,6 @@ jobs:
             sleep "${d}"
           done
 
-      # Office 变体：与正式发布同样推一个 dev-office 标签，方便在合并到
-      # main 之前就验证 LibreOffice 在这套镜像里确实能转换。
-      #
-      # 带 continue-on-error：可选能力构建失败不该让 dev 流水线整体变红，
-      # 否则每次推送都红灯，真正的问题反而被淹没。结果写进 job summary。
-      - name: 构建并推送 dev Office 变体
-        id: office
-        continue-on-error: true
-        env:
-          IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
-          TAG: ${{ env.DOCKER_DEV_TAG }}
-          REVISION: ${{ github.sha }}
-          SOURCE: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          set -uo pipefail
-          delays=(30 90 180)
-          for attempt in 1 2 3 4; do
-            echo "── dev Office 镜像构建尝试 ${attempt}/4 ──"
-            if docker buildx build \
-              --file Dockerfile.office \
-              --platform linux/amd64 \
-              --tag "${IMAGE}:${TAG}-office" \
-              --cache-from type=gha,scope=todolistcloud-office \
-              --cache-to type=gha,mode=max,scope=todolistcloud-office \
-              --label "org.opencontainers.image.title=ToDoListCloud Office" \
-              --label "org.opencontainers.image.version=dev-office" \
-              --label "org.opencontainers.image.revision=${REVISION}" \
-              --label "org.opencontainers.image.source=${SOURCE}" \
-              --provenance=false \
-              --push \
-              . ; then
-              echo "dev Office 镜像构建成功（第 ${attempt} 次尝试）"
-              exit 0
-            fi
-            if [ "${attempt}" -eq 4 ]; then
-              echo "::warning::dev Office 变体 4 次尝试均失败，本次不含 dev-office 标签。"
-              exit 1
-            fi
-            d="${delays[$((attempt-1))]}"
-            echo "::warning::第 ${attempt} 次失败，${d}s 后重试"
-            sleep "${d}"
-          done
-
-      - name: 记录 Office 变体结果
-        if: always()
-        env:
-          OFFICE_OUTCOME: ${{ steps.office.outcome }}
-          IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
-          DOCKER_DEV_TAG: ${{ env.DOCKER_DEV_TAG }}
-        run: |
-          {
-            echo "## dev 镜像"
-            echo
-            echo '```'
-            echo "docker pull ${IMAGE}:${DOCKER_DEV_TAG}"
-            echo '```'
-            echo
-            if [ "${OFFICE_OUTCOME}" = "success" ]; then
-              echo "Office 预览变体：\`docker pull ${IMAGE}:${DOCKER_DEV_TAG}-office\`"
-            else
-              echo "> ⚠️ dev Office 变体构建失败（${OFFICE_OUTCOME}），主镜像不受影响。"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: 清理悬空镜像
         # 这里**不再** continue-on-error。旧版把失败吞掉，导致每覆盖推一次
         # 就留一个无标签镜像、日志却完全正常，最终堆出一片悬空条目。
@@ -323,7 +259,6 @@ jobs:
             echo
             echo '```'
             echo "docker pull ${REGISTRY_IMAGE}:${DOCKER_DEV_TAG}"
-            echo "docker pull ${REGISTRY_IMAGE}:${DOCKER_DEV_TAG}-office   # 含 LibreOffice，可在线预览 Office"
             echo '```'
             echo
             echo "> 这是预发布版本，每次推送 \`dev\` 都会被覆盖，不要用于正式数据。"

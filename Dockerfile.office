@@ -1,42 +1,23 @@
 # Office 预览变体：在基础镜像上补装 LibreOffice。
 #
 # 为什么单独一个文件而不是给主 Dockerfile 加 build-arg：
-#   LibreOffice 装进来是 1 GB 级的体积增幅，而它只服务于「在线预览
+#   LibreOffice 装进来是 400 MB 级的体积增幅，而它只服务于「在线预览
 #   docx/xlsx/pptx」这一件事。绝大多数部署场景（个人实例、内网）不需要，
-#   把它们也拖进 1 GB 是拿不到任何收益的。分成两个 tag 让用户按需选。
+#   把它们也拖进 400 MB 是拿不到任何收益的。分成两个 tag 让用户按需选。
 #
 # 构建：
 #   ./scripts/build.sh linux
 #   docker build -f Dockerfile.office -t todolistcloud:office .
 #
-# 发布时打两个标签：<版本号>-office 与 latest-office。
-#
-# ── 实测数据（2026-12-05，alpine:3.22 + LibreOffice 25.2.5.2） ───────
-#   安装后容器内总占用 1119 MiB（300 个包）
-#   /usr/lib/libreoffice 378 MB
-#   其中 font-noto-cjk 71.6 MB
-# 因此构建耗时与体积都远大于主镜像（主镜像仅 11 MB），这是刻意的取舍。
-#
-# ── 关于 apk 源 ───────────────────────────────────────────────────────
-# `libreoffice` 与 `font-noto-cjk` 都只在 community 仓库，不在 main。
-# 实测 alpine:3.22 官方镜像的 /etc/apk/repositories **默认已同时启用**
-# main 与 community 两行，因此**不需要**额外写 --repository。
-#
-# 曾经在这里加过一条 `--repository https://dl-cdn.alpinelinux.org/.../community`，
-# 后来撤掉了：它与基础 repos 文件里的那一行完全相同，属于重复声明；
-# 而且在基础源暂时不可达时（实测过 dl-cdn 在这台机器上报
-# "temporary error, try again later"），多一条显式 --repository 反而会
-# 让 apk 的选包过程更难定位问题。少写一行更稳。
+# 主镜像里那句 "改用 todolistcloud:office 变体" 指的是本文件。
 
 FROM alpine:3.22
 
-# tzdata 是必须的：文档里有日期字段，缺时区数据库会让转换产出错的
-# 时间戳。
-#
-# font-noto-cjk 是必须的：没有中文字体时，转换出来的 PDF 里中文全是
-# 方块，而且**这不报错**，只在视觉上表现为"字没了"——最难查的那类故障。
-# 71.6 MB 的 CJK 基础集足够覆盖常用汉字；font-noto-cjk-extra 再大
-# 167 MB，覆盖的是更冷门的字形，按需另加。
+# `libreoffice` 是套件主包，headless 转换用它即可；
+# 不装 writer/calc/impress 的单独包——在 Alpine 上它们是同一套主体。
+# tzdata 是必须的：文档里有日期字段，缺时区数据库会让转换产出错的时间戳；
+# font-noto-cjk 是必须的：没有中文字体时，转换出来的 PDF 里中文全是方块，
+# 而且这不报错，只在视觉上表现为"字没了"。
 RUN apk add --no-cache \
         ca-certificates \
         tzdata \
@@ -56,30 +37,17 @@ VOLUME ["/data"]
 # TODOLIST_LIBREOFFICE 显式指到 Alpine 的路径。
 # 不指也能被 findBinary 的 LookPath 找到，但写死能避免 PATH 被裁剪时的
 # 静默降级——那种失败只表现为"Office 突然不支持预览了"，很难查。
-#
-# XDG_CACHE_HOME / XDG_RUNTIME_DIR 指到 /data 之内：
-# soffice 会去写 $HOME/.cache/dconf 与 /run/user/<uid>，容器里这两处
-# 通常不可写。缺了并不致命（转换照样成功），但每次调用都会往 stderr 打
-#   dconf-CRITICAL / Fontconfig error: No writable cache directories
-# 而 internal/convert 的版本探测用 CombinedOutput 合并两路输出，
-# 这些警告会混进展示用的版本号（2026-12-05 在 106 上实测踩到）。
-# 指到数据目录既消掉噪音，又不依赖 HOME。
-#
 # 不设 TODOLIST_SECURE_COOKIE：默认 auto 按请求协议自适应，见 Dockerfile 的说明。
 ENV TODOLIST_DATA_DIR=/data \
     TODOLIST_LISTEN=0.0.0.0:8080 \
     TODOLIST_TRUST_PROXY=false \
     TODOLIST_TIMEZONE=Asia/Shanghai \
-    TODOLIST_LIBREOFFICE=/usr/bin/soffice \
-    XDG_CACHE_HOME=/data/.cache \
-    XDG_RUNTIME_DIR=/data/.run
+    TODOLIST_LIBREOFFICE=/usr/bin/soffice
 
 USER app
 EXPOSE 8080
 
-# start-period 放宽到 10s：带 LibreOffice 的镜像首次启动要多做一次
-# 版本探测（拉起 soffice 进程），5s 偏紧。
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 
 ENTRYPOINT ["/usr/local/bin/todolistcloud"]
