@@ -115,11 +115,11 @@ func TestBrowserRenderable(t *testing.T) {
 		want bool
 	}{
 		{"报告.docx", true},
-		{"REPORT.DOCX", true},   // 扩展名大小写不影响
-		{"a.b.docx", true},      // 多点文件名
-		{"表格.xlsx", false},     // 表格在浏览器里还原度差，不做
-		{"演示.pptx", false},     // 幻灯片母版与动画保不住，不做
-		{"old.doc", false},      // 老格式连 KindOf 都不认
+		{"REPORT.DOCX", true}, // 扩展名大小写不影响
+		{"a.b.docx", true},    // 多点文件名
+		{"表格.xlsx", false},    // 表格在浏览器里还原度差，不做
+		{"演示.pptx", false},    // 幻灯片母版与动画保不住，不做
+		{"old.doc", false},    // 老格式连 KindOf 都不认
 		{"图片.png", false},
 		{"无扩展名", false},
 		{"", false},
