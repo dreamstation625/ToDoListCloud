@@ -16,7 +16,7 @@
  * - **预览用 <img>/<video>/<embed> 直接指向接口**，不预先 fetch 成 blob。
  *   走 blob 会丢掉 Range 支持（大视频拖不动），也没法利用浏览器缓存。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api, ApiError } from '@/lib/api'
 import { formatBytes, previewKind, type Attachment } from '@/lib/types'
 
@@ -51,7 +51,9 @@ const hasItems = computed(() => props.items.length > 0)
 watch(
   () => props.taskId,
   () => {
-    previewing.value = ''
+    // 换任务时必须中止 docx 加载并清 DOM：慢网络下旧请求回来会把
+    // 上一个任务的文档画进新面板，看起来像串号。
+    closePreview()
     localErr.value = ''
   },
 )
@@ -157,7 +159,84 @@ async function remove(a: Attachment) {
 }
 
 function togglePreview(a: Attachment) {
-  previewing.value = previewing.value === a.id ? '' : a.id
+  if (previewing.value === a.id) {
+    closePreview()
+    return
+  }
+  previewing.value = a.id
+  if (kindOf(a) === 'docx') {
+    void loadDocx(a)
+  }
+}
+
+/* ── docx 前端渲染 ──────────────────────────────────────────────────────
+ *
+ * docx 不用 <embed>/<iframe>，浏览器不会直接显示 OOXML。
+ * 这里拉原始文件交给 docx-preview 解析排版（见 lib/docx.ts）。
+ *
+ * 三个要处理的状态：loading / error / 已渲染。错误按原因给不同文案
+ * ——「文件损坏」和「网络断了」对用户意味着完全不同的下一步。
+ */
+const docxState = ref<'idle' | 'loading' | 'error'>('idle')
+const docxErr = ref('')
+/** 正在进行的 docx 加载，切换附件或收起时取消，避免把旧文件画进新容器。 */
+let docxAbort: AbortController | null = null
+/** 当前渲染目标。用 ref 而不是 querySelector，避免同一面板多实例时选错。 */
+const docxHost = ref<HTMLElement | null>(null)
+
+function closePreview() {
+  previewing.value = ''
+  docxAbort?.abort()
+  docxAbort = null
+  docxState.value = 'idle'
+  docxErr.value = ''
+  // 清掉上次渲染的 DOM，否则下次打开会先闪一下旧内容。
+  docxHost.value?.replaceChildren()
+}
+
+async function loadDocx(a: Attachment) {
+  docxState.value = 'loading'
+  docxErr.value = ''
+  docxAbort?.abort()
+  const ac = new AbortController()
+  docxAbort = ac
+
+  // 等一帧让 v-if 的容器挂上，否则 docxHost 还是 null。
+  await nextTick()
+  const host = docxHost.value
+  if (!host) return
+  host.replaceChildren()
+
+  try {
+    // 动态导入：docx-preview + jszip 解压后约 1.2 MB，压缩后 150 kB 量级。
+    // 静态 import 会把它打进 WorkbenchView 的主 chunk，让所有用户都下载
+    // 解析器——而绝大多数人从不预览 docx。改成按需加载后，只有真正
+    // 点开预览的那一次才拉这个 chunk。
+    const { renderDocxInto } = await import('@/lib/docx')
+    await renderDocxInto(host, previewUrl(a), { signal: ac.signal })
+    if (!ac.signal.aborted) docxState.value = 'idle'
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return
+    if (ac.signal.aborted) return
+    docxState.value = 'error'
+    docxErr.value = docxErrorText(e)
+  }
+}
+
+/** 把渲染失败的原因翻成用户能据此行动的话。 */
+function docxErrorText(e: unknown): string {
+  // 这里不去 import DocxError 的类型：它来自动态 chunk，静态引用会把
+  // 整个模块重新拉进主 bundle。按 kind 字段判形状即可。
+  const kind = (e as { kind?: string } | null)?.kind
+  switch (kind) {
+    case 'network':
+      return '读取文档失败，检查网络后重试。'
+    case 'corrupt':
+      return '文档解析失败，文件可能已损坏或不是标准 docx。'
+    case 'empty':
+      return '文档是空的。'
+  }
+  return '预览失败，请下载后查看。'
 }
 </script>
 
@@ -237,6 +316,15 @@ function togglePreview(a: Attachment) {
                  且能吃到 Range 支持 -->
             <embed v-else-if="kindOf(a) === 'pdf'" :src="previewUrl(a)" type="application/pdf" />
             <iframe v-else-if="kindOf(a) === 'text'" :src="previewUrl(a)" title="文本预览" />
+
+            <!-- docx：浏览器不会直接显示 OOXML，交给 docx-preview 解析。
+                 内容由 JS 写进容器，所以这里不能是自闭合标签。 -->
+            <template v-else-if="kindOf(a) === 'docx'">
+              <p v-if="docxState === 'loading'" class="docx-hint">正在解析文档…</p>
+              <p v-else-if="docxState === 'error'" class="docx-hint docx-hint-err">{{ docxErr }}</p>
+              <div ref="docxHost" class="docx-view" :data-loading="docxState === 'loading'" />
+            </template>
+
             <p v-else class="hint">
               这类文件没有内置预览。
               <a :href="downloadUrl(a)" download>下载后查看</a>
@@ -484,6 +572,63 @@ function togglePreview(a: Attachment) {
   margin: 0;
   color: var(--text-faint);
   font-size: var(--fs-xs);
+}
+
+/* docx 前端渲染。
+ *
+ * 高度固定并内部滚动：docx 可能几十页，不限高会把整个面板撑到无法
+ * 定位到别的附件。滚动留在容器内，面板长度才稳定。
+ *
+ * 白底是必须的：文档样式默认假定白纸，深色主题下若继承 --bg 会出现
+ * 黑底黑字。字体也钉成常见无衬线，避免文档里的字体名本机没有时
+ * 回落到衬线体而显得脏。 */
+.docx-view {
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px;
+  background: #fff;
+  color: #000;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  line-height: 1.6;
+}
+
+/* 解析中/失败时留一块同高的占位，避免内容出现时面板高度突跳。 */
+.docx-view[data-loading='true'] {
+  display: none;
+}
+
+.docx-hint {
+  margin: 0 0 8px;
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+}
+
+.docx-hint-err {
+  color: var(--danger, #b42318);
+}
+
+/* docx-preview 的默认外层带固定 A4 宽度与灰底，在侧栏里会横向溢出。
+ * 这里覆盖成自适应宽度。选择器要带 .docx-view 前缀，否则管不到
+ * 它注入的子树。 */
+.docx-view :deep(.docx-wrapper) {
+  padding: 0;
+  background: transparent;
+}
+
+.docx-view :deep(.docx-wrapper > section.docx) {
+  width: auto !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  margin: 0 0 12px !important;
+  box-shadow: none !important;
+  border-bottom: 1px dashed var(--border);
+}
+
+.docx-view :deep(.docx-wrapper > section.docx:last-child) {
+  margin-bottom: 0 !important;
+  border-bottom: 0;
 }
 
 .hidden {

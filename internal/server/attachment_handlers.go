@@ -45,9 +45,28 @@ func (s *Server) handleListTaskAttachments(w http.ResponseWriter, r *http.Reques
 	// pending（内存去重表也随进程没了）。前端为了等结果本来就会轮询列表，
 	// 借这个时机重新触发最省事，也不用给运维加一个「修状态」的手工接口。
 	// 去重由 tryConvertAsync 内部保证，不会因为轮询频繁就重复起进程。
-	for i := range list {
-		if list[i].PreviewState == "pending" {
-			s.tryConvertAsync(list[i].ID)
+	//
+	// 没有转换器时，这里要把 pending 收尾掉，否则会一直显示「转换中」。
+	// 能前端渲染的（docx）落 ready，其余落 unsupported——与上传路径
+	// 保持同一套判据，否则同一个文件在两条路径上会得到不同状态。
+	if s.converter.Available() {
+		for i := range list {
+			if list[i].PreviewState == "pending" {
+				s.tryConvertAsync(list[i].ID)
+			}
+		}
+	} else {
+		for i := range list {
+			if list[i].PreviewState != "pending" {
+				continue
+			}
+			if convert.BrowserRenderable(convert.KindOf(list[i].Name)) {
+				list[i].PreviewState = "ready"
+				_ = s.markPreview(list[i].ID, "ready", "")
+			} else {
+				list[i].PreviewState = "unsupported"
+				_ = s.markPreview(list[i].ID, "unsupported", "")
+			}
 		}
 	}
 
@@ -142,10 +161,20 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	} else {
-		// 没有转换器时把 pending 直接落成 unsupported，
-		// 不要留一个永远推进不了的「转换中」状态。
+		// 没有转换器时不能留一个永远推进不了的「转换中」状态。
+		//
+		// 但也不能一律落成 unsupported：docx 这类格式前端能自己渲染
+		// （web 端用 docx-preview 解析 OOXML），标成 ready 就能预览。
+		// 判据放在 convert.BrowserRenderable，与「哪些格式算 Office」
+		// 的知识同处一地，避免这里再抄一份扩展名清单。
 		for i := range out {
-			if out[i].PreviewState == "pending" {
+			if out[i].PreviewState != "pending" {
+				continue
+			}
+			if convert.BrowserRenderable(convert.KindOf(out[i].Name)) {
+				out[i].PreviewState = "ready"
+				_ = s.markPreview(out[i].ID, "ready", "")
+			} else {
 				out[i].PreviewState = "unsupported"
 				_ = s.markPreview(out[i].ID, "unsupported", "")
 			}

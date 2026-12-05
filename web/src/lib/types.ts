@@ -166,6 +166,12 @@ export function isOpen(status: TaskStatus): boolean {
  * `pending` 表示 Office 文档正在转换；`unsupported` 是「当前实例没有
  * 转换器」或「这个格式根本不支持」，两种情况界面上都给下载入口。
  * 不要把它当成错误——能下载就还有救。
+ *
+ * 注意 `ready` 有两种来源，前端靠 mediaType 区分，不要只凭状态判断
+ * 该用哪个标签渲染：
+ *   1. 服务端已转出 PDF（有 preview_key）→ mediaType 变成 application/pdf
+ *   2. 没有转换器、但格式能前端解析（docx）→ mediaType 仍是原 docx 类型
+ * 预览接口对第二种会回原始文件流（handlePreviewAttachment 的兜底分支）。
  */
 export type PreviewState = 'none' | 'pending' | 'ready' | 'failed' | 'unsupported'
 
@@ -244,13 +250,30 @@ export function referencedAttachmentIds(body: string): string[] {
   return [...out]
 }
 
+/**
+ * docx 的 media type。
+ *
+ * 后端 internal/attachment 里的 initialPreviewState 用的是同一个字符串，
+ * 两边必须一致，否则会走到 'none' 分支显示「不支持预览」。
+ *
+ * 声明放在 previewKind 之前：虽然 const 在模块顶层、调用时早已初始化，
+ * 但阅读顺序上先有常量再有引用更清楚。
+ */
+export const DOCX_MEDIA_TYPE =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
 /** 按扩展名判断能否用 <img> / <video> 等原生标签渲染。 */
-export function previewKind(mediaType: string): 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'none' {
+export function previewKind(mediaType: string): 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'docx' | 'none' {
   if (mediaType.startsWith('image/')) return 'image'
   if (mediaType.startsWith('video/')) return 'video'
   if (mediaType.startsWith('audio/')) return 'audio'
   if (mediaType === 'application/pdf') return 'pdf'
   if (mediaType === 'text/plain' || mediaType === 'text/markdown') return 'text'
+  // docx 走前端渲染（见 lib/docx.ts）。后端在没有 LibreOffice 时会把
+  // 它的 previewState 落成 ready 且不带 preview_key，预览接口因此回
+  // 原始文件流——这里据此交给 docx-preview 解析，而不是指望浏览器
+  // 能直接显示 OOXML。
+  if (mediaType === DOCX_MEDIA_TYPE) return 'docx'
   return 'none'
 }
 

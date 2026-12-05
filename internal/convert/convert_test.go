@@ -99,6 +99,39 @@ func TestKindOf(t *testing.T) {
 	}
 }
 
+// TestBrowserRenderable 钉住「哪些格式能靠前端渲染」。
+//
+// 这条判据决定没有 LibreOffice 时附件的最终状态：
+// 返回 true 的落 ready（前端解析），false 的落 unsupported（只能下载）。
+// 判错的后果是不对称的——
+//   - 把 xlsx/pptx 误判成 true：界面显示「预览」按钮，点开却渲染不出来，
+//     比老实说「不支持」更糟；
+//   - 把 docx 误判成 false：白白丢掉一个本来能做出来的预览。
+//
+// 所以这里把三种 Office 格式都列上，而不是只测 docx 能通过。
+func TestBrowserRenderable(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"报告.docx", true},
+		{"REPORT.DOCX", true},   // 扩展名大小写不影响
+		{"a.b.docx", true},      // 多点文件名
+		{"表格.xlsx", false},     // 表格在浏览器里还原度差，不做
+		{"演示.pptx", false},     // 幻灯片母版与动画保不住，不做
+		{"old.doc", false},      // 老格式连 KindOf 都不认
+		{"图片.png", false},
+		{"无扩展名", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		got := convert.BrowserRenderable(convert.KindOf(c.name))
+		if got != c.want {
+			t.Errorf("BrowserRenderable(KindOf(%q)) = %v，期望 %v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestCacheKeyIncludesConverterName 确认换转换器版本后缓存失效。
 //
 // 同一份 docx 在不同 LibreOffice 版本下排版不同，用同一份缓存的 PDF

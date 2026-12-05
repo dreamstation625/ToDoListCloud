@@ -43,6 +43,20 @@ func KindOf(name string) Kind {
 	return ""
 }
 
+// BrowserRenderable 报告这种格式能否由前端直接渲染，从而在没有
+// 服务端转换器时依然提供预览。
+//
+// 目前只有 docx：web 端用 docx-preview 在浏览器里解析 OOXML 并排版，
+// 服务端零依赖、镜像不增重。取舍是**只保内容不保版式**——分栏、文本框、
+// 图表、嵌入对象会走样。这是刻意的降级：看得清大意，胜过只能下载。
+//
+// 为什么不把 xlsx/pptx 一起放进来：这两个在浏览器里的还原度明显更差
+// （表格的公式结果、条件格式、图表基本会丢；幻灯片的母版与动画也保不住），
+// 与其做得难看，不如继续走 LibreOffice 或在没有时老实说「不支持」。
+func BrowserRenderable(kind Kind) bool {
+	return kind == KindDocx
+}
+
 func extName(name string) string {
 	return lower(filepath.Ext(name))
 }
