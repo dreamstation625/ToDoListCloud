@@ -38,6 +38,19 @@ func (s *Server) handleListTaskAttachments(w http.ResponseWriter, r *http.Reques
 		apierr.Write(w, err)
 		return
 	}
+
+	// 对卡在 pending 的补一次转换。
+	//
+	// 这是自愈入口：转换在后台跑，进程若在途中退出，那条附件会永远停在
+	// pending（内存去重表也随进程没了）。前端为了等结果本来就会轮询列表，
+	// 借这个时机重新触发最省事，也不用给运维加一个「修状态」的手工接口。
+	// 去重由 tryConvertAsync 内部保证，不会因为轮询频繁就重复起进程。
+	for i := range list {
+		if list[i].PreviewState == "pending" {
+			s.tryConvertAsync(list[i].ID)
+		}
+	}
+
 	s.decorateAttachments(list)
 	writeJSON(w, http.StatusOK, map[string]any{"items": list})
 }
@@ -112,12 +125,20 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		out = append(out, a)
 	}
 
-	// 新上传的 Office 附件尝试转换一次。失败不影响上传结果：
-	// 文件已经存下来了，用户至少能下载。
+	// Office 附件不在这个请求里等转换。
+	//
+	// 原来是同步调用 tryConvert，后果是「上传一个 1.6 KB 的 docx 也要等
+	// LibreOffice 跑完」：首次转换要初始化用户配置，实测 22 秒起步，慢机器
+	// 能到分钟级，客户端 2 分钟超时直接失败——用户看到的是「上传超时」，
+	// 完全联想不到是转换慢。
+	//
+	// 接口本来就按 `pending` → `ready` 设计（列表和上传都会把 pending 的
+	// 拿出来补转换），说明异步位置是留好的，只是没接上。这里改成提交后台
+	// 转换并立即返回 pending，前端已经有 pending 状态可显示。
 	if s.converter.Available() {
 		for i := range out {
 			if out[i].PreviewState == "pending" {
-				s.tryConvert(&out[i])
+				s.tryConvertAsync(out[i].ID)
 			}
 		}
 	} else {
@@ -137,6 +158,38 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"items": out})
+}
+
+// tryConvertAsync 在后台把一个附件转成可预览格式。
+//
+// 为什么不在请求里同步做：转换要起 LibreOffice 进程，首次还要初始化用户
+// 配置，实测 22 秒起步。上传一个小 docx 却要等这么久，客户端 2 分钟超时
+// 一到就报「上传超时」，用户根本猜不到是转换慢。
+//
+// 三个必须处理的情况：
+//   - 上传路径与列表重试同时盯上同一条：用 converting 去重，否则会起两个
+//     进程转同一个文件，把并发位（默认 2）白白占满。
+//   - 附件在排队期间被删除：Get 会失败，直接放弃，不记错误日志。
+//   - 进程在转换中途挂掉：内存里的去重表随进程消失，那条附件会永远停在
+//     pending。所以列表接口会对 pending 的重新触发一次（见
+//     handleListTaskAttachments），靠它自愈。
+func (s *Server) tryConvertAsync(id string) {
+	if _, busy := s.converting.LoadOrStore(id, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer s.converting.Delete(id)
+		a, _, err := s.attachments.Get(id)
+		if err != nil {
+			// 多半是排队期间被删了，不是异常情况，不刷日志。
+			return
+		}
+		if a.PreviewState != "pending" {
+			// 别的路径已经推进过状态了，别覆盖。
+			return
+		}
+		s.tryConvert(&a)
+	}()
 }
 
 // tryConvert 尝试把一个附件转成可预览格式，结果写回库。

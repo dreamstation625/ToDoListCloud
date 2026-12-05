@@ -29,6 +29,9 @@ node_modules/
 # Local runtime data
 /data/
 /.devdata/
+# 测试会建带随机后缀的数据根（t.TempDir 之外的自建目录），
+# 例如 .devdata.android-notification.5pHKmT，上面那条匹配不到。
+/.devdata.*/
 /backups/
 /tmp/
 /*.sqlite

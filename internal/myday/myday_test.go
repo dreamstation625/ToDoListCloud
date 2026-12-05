@@ -167,8 +167,24 @@ func TestScheduledCoversWholeRange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s 读首页: %v", day, err)
 		}
-		if len(res.Items) != 0 {
-			t.Errorf("%s 不该命中，实际 %d 条", day, len(res.Items))
+		// 只数「排期命中」的，不数逾期。
+		//
+		// 逾期判定用的是真实 time.Now()，而这里查的是写死的日期。
+		// 一旦当前时间越过 2026-12-03，这条任务就同时成为逾期项，
+		// 混进 11-30 和 12-04 的结果里——本测试会随着日历翻页莫名其妙变红
+		// （2026-12-05 就真的红了）。本测试要验的是「排期覆盖区间」，
+		// 逾期是另一条规则的产物，不该参与这里的断言。
+		var scheduled int
+		for _, it := range res.Items {
+			for _, src := range it.Sources {
+				if src == myday.SourceScheduled {
+					scheduled++
+					break
+				}
+			}
+		}
+		if scheduled != 0 {
+			t.Errorf("%s 不该被排期命中，实际 %d 条", day, scheduled)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,15 +117,30 @@ func (l *LibreOffice) detect() {
 	}
 	l.bin = bin
 
-	// --version 的退出码不可靠（不同发行版返回 0 或 1），
-	// 只要有输出就认为可用，能把版本号拿到就行。
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--version").CombinedOutput()
-	if err != nil && len(out) == 0 {
-		l.detErr = fmt.Errorf("%w: 执行 %s --version 失败: %v", ErrUnavailable, bin, err)
+	// 先确认这个文件真的存在，再做版本探测。
+	//
+	// 顺序不能反：`exec.Command` 对不存在的二进制返回的是 exec.Error
+	// 而不是 *os.PathError，靠错误类型去分辨「找不到」很不可靠
+	// （早先的写法就在这里漏判，把不存在的路径也当成可用）。
+	// 显式 Stat 一次最直白。
+	if fi, err := os.Stat(bin); err != nil || fi.IsDir() {
+		l.detErr = fmt.Errorf("%w: %s 不可用: %v", ErrUnavailable, bin, err)
 		return
 	}
+
+	// 取版本号只作展示，**不能拿它当可用性判据**。
+	//
+	// Windows 上 `soffice.exe --version` 的表现很特殊：进程退出码是 1，
+	// stdout 与 stderr 都是空的（它走 GUI 子系统，输出不进控制台管道）。
+	// 早先的判定是「有输出才算可用」，结果装了 LibreOffice 的 Windows 实例
+	// 被误判成没装，meta.officePreview 一直是 false，Office 文件永远
+	// 落到 unsupported——而实际 `--convert-to pdf` 完全正常。
+	//
+	// 现在：文件存在就算可用，版本号拿不到留空，Name() 回落到
+	// "libreoffice-unknown"。真正的可用性交给第一次 Convert 去证伪。
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, bin, "--version").CombinedOutput()
 	l.version = strings.TrimSpace(string(out))
 }
 
@@ -187,7 +203,7 @@ func (l *LibreOffice) Convert(ctx context.Context, job Job) (Result, error) {
 		"--nolockcheck",
 		"--nodefault",
 		"--nofirststartwizard",
-		"-env:UserInstallation=file://" + filepath.ToSlash(profile),
+		"-env:UserInstallation=" + fileURL(profile),
 		"--convert-to", "pdf",
 		"--outdir", job.DstDir,
 		job.SrcPath,
@@ -240,4 +256,28 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// fileURL 把本地路径转成 file:// URL。
+//
+// 不要手写 `"file://" + filepath.ToSlash(p)`：那在 Windows 上得到
+// `file://C:/Users/...`（两斜杠），soffice 不认这个形式，会**卡住不退出**
+// 而不是报错。表现是转换一直挂到超时，日志里只有一句「转换超时」，
+// 完全看不出是 URL 少了斜杠。
+//
+// 实测对比（Windows 10 + LibreOffice 26.8）：
+//
+//	file:///C:/Users/...   成功，22 秒
+//	file://C:/Users/...    超时，无产物
+//	C:\Users\...           超时，无产物
+//
+// 注意 url.URL{Scheme:"file", Path:"C:/..."} 在 Windows 上仍然输出两斜杠
+// （Path 不以 / 开头时不会补出第三个），所以必须显式补前导斜杠。
+// 这一步有 TestFileURLFormat 盯着，别凭直觉改。
+func fileURL(path string) string {
+	p := filepath.ToSlash(path)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
 }

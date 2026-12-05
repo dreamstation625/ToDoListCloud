@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
@@ -59,8 +60,17 @@ type Server struct {
 	reminders   *reminder.Store
 	notify      *notify.Config
 	converter   convert.Converter
-	start       time.Time
-	build       BuildInfo
+	// converting 记录正在转换中的附件 ID。
+	//
+	// 上传后异步转换，而列表接口也会对 pending 的补转换。两者可能同时
+	// 盯上同一条：不加去重就会起两个 LibreOffice 进程转同一个文件，
+	// 白白吃掉并发位（默认只有 2 个），把别的作业挤在后面。
+	//
+	// 只存内存：转换本身幂等，进程重启后 pending 会由列表请求重新触发，
+	// 不需要持久化。
+	converting *sync.Map
+	start      time.Time
+	build      BuildInfo
 
 	// updates 检查上游有没有更新的正式版本。
 	//
@@ -196,6 +206,7 @@ func New(cfg config.Config, pools *db.Pools, log *slog.Logger, build BuildInfo) 
 		}),
 		restoreState: &restoreState{},
 		restores:     newRestoreQueue(),
+		converting:   &sync.Map{},
 
 		updates: update.New(),
 	}
