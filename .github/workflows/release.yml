@@ -281,12 +281,109 @@ jobs:
             sleep "${d}"
           done
 
+      # ── Office 变体 ──────────────────────────────────────────────
+      #
+      # 为什么要单独一份镜像：LibreOffice + CJK 字体实测占用 1119 MiB、
+      # 300 个包，而主镜像只有 11 MB。把预览能力塞进主镜像会让绝大多数
+      # （不需要预览的）部署白白多拉 1 GB。所以做成第二个 tag。
+      #
+      # 标签用 `<版本号>-office` 加浮动的 `latest-office`。注意
+      # **不动 latest**——latest 始终是最小的那个主镜像，不能因为
+      # office 变体的发布把它悄悄换大。
+      #
+      # 关键：office 变体**带 continue-on-error**。
+      # 它是可选能力，构建失败（比如 LibreOffice 包在 Alpine 上临时
+      # 不可用、或 runner 磁盘不够）不该让整个发布链变红——那样连主
+      # 镜像和 GitHub Release 都会被 skip，代价远大于收益。
+      # 配合下面的「记录 Office 变体结果」步骤：失败会以 annotation
+      # 和 job summary 显式标出，既不中断发布，也不至于悄悄没产出。
+      #
+      # ⚠️ 缓存注意：Dockerfile.office 的改动**不一定能靠 cache-from 生效**。
+      # 2026-12-05 本地实测：改了 ENV 后重建，docker history 显示所有层
+      # 仍是旧的，镜像 Env 里没有新变量——buildkit 复用了旧层。
+      # 这不是 cache-from 独有的问题（本地无缓存参数时也复现过），
+      # 属于 buildkit 的层复用行为。若改了 Dockerfile.office 却发现
+      # 镜像内容没变，先加 --no-cache 重建一次再判断。
+      - name: 构建并推送 Office 变体
+        id: office
+        continue-on-error: true
+        env:
+          IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          TAG: ${{ github.ref_name }}
+          REVISION: ${{ github.sha }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -uo pipefail
+          delays=(30 90 180)
+          for attempt in 1 2 3 4; do
+            echo "── Office 镜像构建尝试 ${attempt}/4 ──"
+            if docker buildx build \
+              --file Dockerfile.office \
+              --platform linux/amd64 \
+              --tag "${IMAGE}:${TAG}-office" \
+              --tag "${IMAGE}:latest-office" \
+              --cache-from type=gha,scope=todolistcloud-office \
+              --cache-to type=gha,mode=max,scope=todolistcloud-office \
+              --label "org.opencontainers.image.title=ToDoListCloud Office" \
+              --label "org.opencontainers.image.version=${TAG}-office" \
+              --label "org.opencontainers.image.revision=${REVISION}" \
+              --label "org.opencontainers.image.source=${SOURCE}" \
+              --provenance=false \
+              --push \
+              . ; then
+              echo "Office 镜像构建成功（第 ${attempt} 次尝试）"
+              exit 0
+            fi
+            if [ "${attempt}" -eq 4 ]; then
+              echo "::warning::Office 变体 4 次尝试均失败，本次发布不含 office 标签。主镜像与 GitHub Release 不受影响。"
+              exit 1
+            fi
+            d="${delays[$((attempt-1))]}"
+            echo "::warning::第 ${attempt} 次失败，${d}s 后重试"
+            sleep "${d}"
+          done
+
+      # 把 office 变体的产出情况如实写进 job summary。
+      # 不放在失败步骤里，是因为 continue-on-error 之后后续步骤照常执行。
+      - name: 记录 Office 变体结果
+        if: always()
+        env:
+          OFFICE_OUTCOME: ${{ steps.office.outcome }}
+          IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "## Docker 镜像"
+            echo
+            echo '```'
+            echo "docker pull ${IMAGE}:latest"
+            echo "docker pull ${IMAGE}:${TAG}"
+            echo '```'
+            echo
+            if [ "${OFFICE_OUTCOME}" = "success" ]; then
+              echo "**Office 预览变体已发布**（含 LibreOffice + 中文字体，约 1.1 GB 解压体积）："
+              echo
+              echo '```'
+              echo "docker pull ${IMAGE}:latest-office"
+              echo "docker pull ${IMAGE}:${TAG}-office"
+              echo '```'
+            else
+              echo "> ⚠️ 本次发布的 Office 预览变体构建失败（${OFFICE_OUTCOME}）。"
+              echo "> 主镜像不受影响；需要 Office 预览请用上一个可用的 \`*-office\` 标签，"
+              echo "> 或自行构建：\`docker build -f Dockerfile.office -t todolistcloud:office .\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # 覆盖后旧 digest 已无标签指向，可以删除。
       # 若它还被历史版本标签引用，脚本会先按标签比对并跳过，不算失败。
       #
       # 这里**不再** continue-on-error：旧版把失败整个吞掉，令牌缺 delete
       # 权限时清理全程静默失效，每发布一次就多一个悬空镜像，
       # 而日志看起来完全正常。现在清理失败会让本轮变红，逼着把权限修好。
+      #
+      # 注意 office 变体：它推的是 `<tag>-office` / `latest-office`，
+      # 与 latest 是不同 digest。sweep 会把当前所有标签（含这两个）
+      # 读成保护区，所以不会被误删。
       - name: 清理悬空镜像
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
@@ -376,6 +473,15 @@ jobs:
             echo '```'
             echo "docker pull ${REGISTRY_IMAGE}:latest"
             echo "docker pull ${REGISTRY_IMAGE}:${tag}"
+            echo '```'
+            echo
+            echo "主镜像约 11 MB，不含 Office 预览（附件仍可上传下载，只是不能在线预览）。"
+            echo
+            echo "需要在线预览 docx/xlsx/pptx 时用 Office 变体（内置 LibreOffice 与中文字体，解压后约 1.1 GB）："
+            echo
+            echo '```'
+            echo "docker pull ${REGISTRY_IMAGE}:${tag}-office"
+            echo "docker pull ${REGISTRY_IMAGE}:latest-office"
             echo '```'
           } > release-notes.md
           cat release-notes.md

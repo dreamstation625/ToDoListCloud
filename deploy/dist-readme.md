@@ -242,8 +242,16 @@ TODOLIST_LIBREOFFICE=/usr/bin/libreoffice
 ```
 
 装不上或不想要也没关系：**其它功能完全不受影响**，Office 附件仍可上传下载，
-界面上会显示「此格式暂不支持预览」。用仓库里的 `Dockerfile.office` 构建的镜像
-已经自带 LibreOffice。
+界面上会显示「此格式暂不支持预览」。
+
+用 Docker 时直接拉 `*-office` 标签即可，那个镜像已内置 LibreOffice 与中文字体：
+
+```bash
+docker pull dreamstation625/todolistcloud:latest-office
+```
+
+注意它解压后约 1.1 GB（LibreOffice 本体 378 MB + CJK 字体 72 MB + 依赖）。
+主镜像只有 11 MB 且不含预览能力，按需选。
 
 首次启动时可以用 `curl` 确认探测结果：
 
