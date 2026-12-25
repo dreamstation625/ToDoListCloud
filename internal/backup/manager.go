@@ -3,7 +3,7 @@ package backup
 import (
 	"database/sql"
 	"fmt"
-
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -109,10 +109,13 @@ func (m *Manager) Create(kind string) (Result, error) {
 		return Result{}, fmt.Errorf("创建临时目录: %w", err)
 	}
 
-	// 快照库放在临时目录下，用完就删。放备份目录会让「目录里的 .sqlite」
-	// 这种中间产物和正式包混在一起，清理逻辑要多一套判断。
-	snapPath := filepath.Join(m.temp, "backup-snapshot-"+randomSuffix()+".sqlite")
-	defer os.Remove(snapPath)
+	// 清理前的快照含实例凭据，使用仅当前账号可访问的临时目录。
+	work, err := os.MkdirTemp(m.temp, "backup-snapshot-")
+	if err != nil {
+		return Result{}, fmt.Errorf("创建快照目录: %w", err)
+	}
+	defer os.RemoveAll(work)
+	snapPath := filepath.Join(work, "app.sqlite")
 
 	if err := m.snapshot(snapPath); err != nil {
 		return Result{}, err
@@ -210,11 +213,58 @@ func (m *Manager) Create(kind string) (Result, error) {
 // 自己管分页循环。代价是它只能整库导出（没有增量），对单实例
 // 25 GB 附件的规模完全够用——数据库本身通常只有几百 MB。
 func (m *Manager) snapshot(target string) error {
-	_ = os.Remove(target) // VACUUM INTO 要求目标不存在
 	if _, err := m.pools.Write().Exec(`VACUUM INTO ?`, target); err != nil {
 		return fmt.Errorf("导出数据库快照: %w", err)
 	}
-	return nil
+	return SanitizeCopy(target)
+}
+
+// SanitizeCopy 只用于备份副本和待恢复的隔离库。旧版 ZIP 可能保留有效会话、
+// 通知凭据和含端点地址的错误记录。清理失败时禁止打包或切换到此库。
+func SanitizeCopy(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: ensureLeadingSlash(abs), RawQuery: "mode=rw&_pragma=secure_delete(ON)&_pragma=journal_mode(DELETE)"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("打开备份副本: %w", err)
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		"DELETE FROM sessions",
+		"DELETE FROM notification_channels",
+		"DELETE FROM push_subscriptions",
+		"DELETE FROM push_deliveries",
+		"UPDATE reminder_jobs SET last_error = NULL, last_response = NULL WHERE last_error IS NOT NULL OR last_response IS NOT NULL",
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("清理备份中的实例数据: %w", err)
+		}
+	}
+	var remaining bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions)
+		OR EXISTS(SELECT 1 FROM notification_channels)
+		OR EXISTS(SELECT 1 FROM push_subscriptions)`).Scan(&remaining); err != nil {
+		return fmt.Errorf("核验备份清理结果: %w", err)
+	}
+	if remaining {
+		return fmt.Errorf("备份副本中仍有会话或通知凭据")
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// 重建副本，防止从闲置页或记录间隙读到已删除的凭据。
+	if _, err := db.Exec("VACUUM"); err != nil {
+		return fmt.Errorf("整理备份副本: %w", err)
+	}
+	return db.Close()
 }
 
 // addFile 把一个磁盘文件作为条目写进包里。

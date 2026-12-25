@@ -635,12 +635,12 @@ func (s *pushSink) sendOne(ctx context.Context, sub PushSubscription, plain []by
 
 	auth, err := s.vapid.authorization(sub.Endpoint)
 	if err != nil {
-		return pushOutcome{gone: true, detail: "端点无效: " + clip(err.Error(), 150)}
+		return pushOutcome{gone: true, detail: "推送端点无效"}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return pushOutcome{gone: true, detail: "请求构造失败: " + clip(err.Error(), 150)}
+		return pushOutcome{gone: true, detail: "推送请求构造失败"}
 	}
 	req.Header.Set("Authorization", auth)
 	req.Header.Set("Content-Encoding", "aes128gcm")
@@ -652,10 +652,10 @@ func (s *pushSink) sendOne(ctx context.Context, sub PushSubscription, plain []by
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return pushOutcome{retryable: true, detail: "推送请求失败: " + clip(err.Error(), 150)}
+		return pushOutcome{retryable: true, detail: "推送请求失败，请检查网络连接"}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 2048))
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return pushOutcome{ok: true}
@@ -670,11 +670,10 @@ func (s *pushSink) sendOne(ctx context.Context, sub PushSubscription, plain []by
 	}
 
 	// 401/403：VAPID 签名被拒。多数是 aud 与端点不匹配或密钥换了，
-	// 重试无益，且原因应当完整保留——这是最难自查的一类失败。
+	// 只保留状态码，避免服务端回显订阅凭据。
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return pushOutcome{
-			detail: fmt.Sprintf("推送服务拒绝了凭据（HTTP %d）: %s",
-				resp.StatusCode, clip(string(raw), 200)),
+			detail: fmt.Sprintf("推送服务拒绝了凭据（HTTP %d）", resp.StatusCode),
 		}
 	}
 

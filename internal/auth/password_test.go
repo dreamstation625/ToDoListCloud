@@ -4,6 +4,18 @@ import (
 	"testing"
 )
 
+func TestPasswordLengthCountsCodePoints(t *testing.T) {
+	for input, want := range map[string]bool{
+		"123456789": false, "1234567890": true,
+		"一二三四五六七八九": false, "一二三四五六七八九十": true,
+		"😀😀😀😀😀": false, "123456789😀": true,
+	} {
+		if ValidPasswordLength(input) != want {
+			t.Errorf("密码长度校验结果与预期 %v 不一致，码点数 %d", want, len([]rune(input)))
+		}
+	}
+}
+
 func TestHashAndVerifyPassword(t *testing.T) {
 	hash, err := HashPassword("correct-horse-battery")
 	if err != nil {

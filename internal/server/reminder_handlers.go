@@ -218,7 +218,7 @@ func (s *Server) handleSnoozeReminder(w http.ResponseWriter, r *http.Request) {
 // handleReminderJobs 返回某任务的提醒发送历史。
 //
 // 需求要求「外部渠道失败时能查看发送状态和可读原因」。这个接口是那句话
-// 的唯一落点：lastError 来自渠道实现，lastResponse 是原始响应摘要。
+// 的唯一落点。历史错误可能含完整端点地址，不向客户端回传原始响应。
 func (s *Server) handleReminderJobs(w http.ResponseWriter, r *http.Request) {
 	limit := 0
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -233,6 +233,12 @@ func (s *Server) handleReminderJobs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		apierr.Write(w, err)
 		return
+	}
+	for i := range jobs {
+		jobs[i].LastResponse = ""
+		if strings.Contains(jobs[i].LastError, "://") {
+			jobs[i].LastError = "投递失败，请在设置中重新测试渠道"
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": jobs})
 }
@@ -327,6 +333,40 @@ func (s *Server) handleMarkAllNotificationsRead(w http.ResponseWriter, r *http.R
 
 // ---- 渠道配置 ----
 
+// 只把可显示的字段交给客户端。旧版测试结果可能含带令牌的 URL。
+type channelResponse struct {
+	notify.ChannelConfig
+	SavedSecrets []string `json:"savedSecrets,omitempty"`
+}
+
+func publicChannel(c notify.ChannelConfig) channelResponse {
+	cfg := c.Config
+	c.Config = make(map[string]string)
+	var visible []string
+	switch c.Kind {
+	case notify.ChannelEmail:
+		visible = []string{"host", "port", "tls", "username", "from", "to"}
+	case notify.ChannelWebhook:
+		visible = []string{"wrapKey"}
+	}
+	for _, key := range visible {
+		if v, ok := cfg[key]; ok {
+			c.Config[key] = v
+		}
+	}
+	c.LastTestErr = ""
+	if c.LastTestOK != nil && !*c.LastTestOK {
+		c.LastTestErr = "上次测试失败，请重新测试查看原因"
+	}
+	out := channelResponse{ChannelConfig: c}
+	for _, key := range []string{"password", "secret", "url"} {
+		if cfg[key] != "" {
+			out.SavedSecrets = append(out.SavedSecrets, key)
+		}
+	}
+	return out
+}
+
 // handleListChannels 返回渠道配置与每个渠道的可用状态。
 //
 // 两份数据一起返回：界面要显示「邮件已配置 ✓ / 浏览器推送：尚无设备订阅」。
@@ -337,8 +377,13 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, err)
 		return
 	}
+	items := make([]channelResponse, 0, len(list))
+	for _, c := range list {
+		items = append(items, publicChannel(c))
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    list,
+		"items":    items,
 		"statuses": s.notifierStatuses(),
 	})
 }
@@ -375,7 +420,33 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, cfg)
+	writeJSON(w, http.StatusCreated, publicChannel(cfg))
+}
+
+// 同一渠道省略密钥表示保留，显式空串表示清除。不得把旧凭据转交新的目标。
+func (body *channelInput) keepSecrets(cur notify.ChannelConfig) error {
+	if notify.Channel(body.Kind) != cur.Kind {
+		return nil
+	}
+	if body.Config == nil {
+		body.Config = make(map[string]string)
+	}
+	for _, key := range []string{"password", "url", "secret"} {
+		if _, supplied := body.Config[key]; !supplied && cur.Config[key] != "" {
+			if key == "password" && cur.Kind == notify.ChannelEmail {
+				for _, field := range []string{"host", "port", "username", "tls"} {
+					if body.Config[field] != cur.Config[field] {
+						return apierr.New(apierr.InvalidArgument, "修改 SMTP 连接或账号时，请重新填写或清除密码")
+					}
+				}
+			}
+			if key == "secret" && cur.Kind == notify.ChannelDingTalk && body.Config["url"] != cur.Config["url"] {
+				return apierr.New(apierr.InvalidArgument, "更换钉钉地址时，请重新填写或清除加签密钥")
+			}
+			body.Config[key] = cur.Config[key]
+		}
+	}
+	return nil
 }
 
 // handlePatchChannel 修改一条渠道配置。
@@ -388,6 +459,10 @@ func (s *Server) handlePatchChannel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	cur, err := s.notify.Channels.Get(id)
 	if err != nil {
+		apierr.Write(w, err)
+		return
+	}
+	if err := body.keepSecrets(cur); err != nil {
 		apierr.Write(w, err)
 		return
 	}
@@ -405,7 +480,7 @@ func (s *Server) handlePatchChannel(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	writeJSON(w, http.StatusOK, publicChannel(cfg))
 }
 
 // handleDeleteChannel 删除渠道配置。

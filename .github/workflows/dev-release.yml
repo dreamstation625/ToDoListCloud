@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.27.3"
+  GO_VERSION: "1.27.5"
   NODE_VERSION: "22"
   IMAGE_NAME: todolistcloud
   # Docker Hub 上的 dev 标签名。固定使用 dev，覆盖推送。

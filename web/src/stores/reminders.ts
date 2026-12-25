@@ -244,7 +244,7 @@ export const useRemindersStore = defineStore('reminders', () => {
   }
 
   async function saveChannel(
-    input: { id?: string; kind: string; name: string; config: Record<string, string>; enabled: boolean },
+    input: { id?: string; version?: number; kind: string; name: string; config: Record<string, string>; enabled: boolean },
   ): Promise<ChannelConfig> {
     let cfg: ChannelConfig
     if (input.id) {
@@ -254,7 +254,7 @@ export const useRemindersStore = defineStore('reminders', () => {
         name: input.name,
         config: input.config,
         enabled: input.enabled,
-        version: cur?.version ?? 1,
+        version: input.version ?? cur?.version ?? 1,
       })
     } else {
       cfg = await api.post<ChannelConfig>('/api/v1/channels', {

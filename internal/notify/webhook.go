@@ -138,7 +138,7 @@ func (s *webhookSink) sendOne(ctx context.Context, cfg ChannelConfig, msg Messag
 	if s.kind == ChannelDingTalk {
 		signed, err := signDingTalkURL(target, cfg.Config["secret"])
 		if err != nil {
-			return Result{Detail: "钉钉加签失败: " + err.Error()}, nil
+			return Result{Detail: "钉钉加签失败，请检查机器人地址"}, nil
 		}
 		target = signed
 	}
@@ -161,7 +161,7 @@ func (s *webhookSink) sendOne(ctx context.Context, cfg ChannelConfig, msg Messag
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		// 地址本身不合法，配置错了，重试无益。
-		return Result{Detail: "webhook 地址无效: " + err.Error()}, nil
+		return Result{Detail: "Webhook 地址无效"}, nil
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// 钉钉与飞书都支持自定义 User-Agent 白名单，给一个可辨识的值。
@@ -170,7 +170,8 @@ func (s *webhookSink) sendOne(ctx context.Context, cfg ChannelConfig, msg Messag
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		// 网络层失败一律可重试：DNS 抖动、连接被重置、对端临时不可达。
-		return Result{Retryable: true, Detail: "请求失败: " + clip(err.Error(), 200)}, nil
+		// url.Error 包含完整地址，不能把令牌带进测试响应、日志或投递记录。
+		return Result{Retryable: true, Detail: "Webhook 请求失败，请检查地址和网络连接"}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -178,7 +179,7 @@ func (s *webhookSink) sendOne(ctx context.Context, cfg ChannelConfig, msg Messag
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return httpFailure(resp.StatusCode, raw), nil
+		return httpFailure(resp.StatusCode), nil
 	}
 
 	// 关键：钉钉与飞书**即使 HTTP 200 也可能返回业务错误**。
@@ -190,7 +191,7 @@ func (s *webhookSink) sendOne(ctx context.Context, cfg ChannelConfig, msg Messag
 		return *err, nil
 	}
 
-	return Result{Response: clip(string(raw), 300)}, nil
+	return Result{Response: fmt.Sprintf("HTTP %d", resp.StatusCode)}, nil
 }
 
 // checkBusinessError 检查 HTTP 200 响应里的业务错误。
@@ -205,8 +206,7 @@ func checkBusinessError(kind Channel, raw []byte) *Result {
 			return nil
 		}
 		return &Result{
-			Detail:   "对端返回的不是 JSON，地址可能不是机器人接口",
-			Response: clip(string(raw), 300),
+			Detail: "对端返回的不是 JSON，地址可能不是机器人接口",
 		}
 	}
 
@@ -216,13 +216,11 @@ func checkBusinessError(kind Channel, raw []byte) *Result {
 		if v, ok := m["errcode"]; ok {
 			code := toInt(v)
 			if code != 0 {
-				msg := str(m["errmsg"])
 				// 130101 等是 token/签名问题，属于配置错，重试无益。
 				// 限流类（如 410100）值得重试。
 				return &Result{
 					Retryable: isDingTalkRetryable(code),
-					Detail:    fmt.Sprintf("钉钉返回错误 %d: %s", code, clip(msg, 200)),
-					Response:  clip(string(raw), 300),
+					Detail:    fmt.Sprintf("钉钉返回错误 %d", code),
 				}
 			}
 		}
@@ -236,8 +234,7 @@ func checkBusinessError(kind Channel, raw []byte) *Result {
 			if code := toInt(v); code != 0 {
 				return &Result{
 					Retryable: code == 11232, // 频率限制
-					Detail:    fmt.Sprintf("飞书返回错误 %d: %s", code, clip(str(m["msg"]), 200)),
-					Response:  clip(string(raw), 300),
+					Detail:    fmt.Sprintf("飞书返回错误 %d", code),
 				}
 			}
 		}
@@ -245,9 +242,7 @@ func checkBusinessError(kind Channel, raw []byte) *Result {
 			if code := toInt(v); code != 0 {
 				return &Result{
 					Retryable: code == 11232,
-					Detail: fmt.Sprintf("飞书返回错误 %d: %s",
-						code, clip(str(m["StatusMessage"]), 200)),
-					Response: clip(string(raw), 300),
+					Detail:    fmt.Sprintf("飞书返回错误 %d", code),
 				}
 			}
 		}
@@ -356,16 +351,6 @@ func genericBody(msg Message, cfg map[string]string) ([]byte, error) {
 		return json.Marshal(map[string]any{key: payload})
 	}
 	return json.Marshal(payload)
-}
-
-func str(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
 }
 
 func toInt(v any) int {

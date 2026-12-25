@@ -256,11 +256,10 @@ func isRetryableStatus(code int) bool {
 }
 
 // httpFailure 把一次 HTTP 失败整理成 Result。
-func httpFailure(code int, body []byte) Result {
+func httpFailure(code int) Result {
 	return Result{
 		Retryable: isRetryableStatus(code),
 		Detail:    fmt.Sprintf("对端返回 HTTP %d", code),
-		Response:  clip(string(body), 500),
 	}
 }
 

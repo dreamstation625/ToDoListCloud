@@ -1,6 +1,6 @@
 module github.com/dreamstation625/ToDoListCloud
 
-go 1.27.3
+go 1.27.5
 
 require (
 	golang.org/x/crypto v0.59.0

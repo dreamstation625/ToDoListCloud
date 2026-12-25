@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dreamstation625/ToDoListCloud/internal/auth"
 )
 
 // CookieSecureMode 决定会话 Cookie 的 Secure 标记怎么给。
@@ -203,8 +205,8 @@ func (c Config) validate() error {
 	if c.BootstrapUsername != "" && c.BootstrapPassword == "" {
 		return errors.New("设置了 TODOLIST_BOOTSTRAP_USER 就必须同时设置 TODOLIST_BOOTSTRAP_PASSWORD")
 	}
-	if c.BootstrapPassword != "" && len(c.BootstrapPassword) < 10 {
-		return errors.New("TODOLIST_BOOTSTRAP_PASSWORD 至少 10 位")
+	if c.BootstrapPassword != "" && !auth.ValidPasswordLength(c.BootstrapPassword) {
+		return fmt.Errorf("TODOLIST_BOOTSTRAP_PASSWORD 至少 %d 位", auth.MinPasswordLen)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package myday_test
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -196,20 +197,21 @@ func TestSingleSidedPlanUsesThatEnd(t *testing.T) {
 	mkWithRange(t, e, "只有截止", "", "2026-12-05")
 	mkWithRange(t, e, "只有开始", "2026-12-06", "")
 
-	res, err := e.store.Get(myday.Options{Date: "2026-12-05"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.Items) != 1 || res.Items[0].Title != "只有截止" {
-		t.Fatalf("2026-12-05 应只命中「只有截止」，实际 %+v", titles(res.Items))
-	}
-
-	res, err = e.store.Get(myday.Options{Date: "2026-12-06"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.Items) != 1 || res.Items[0].Title != "只有开始" {
-		t.Fatalf("2026-12-06 应只命中「只有开始」，实际 %+v", titles(res.Items))
+	for day, want := range map[string]string{"2026-12-05": "只有截止", "2026-12-06": "只有开始"} {
+		res, err := e.store.Get(myday.Options{Date: day})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 逾期项按实际时钟合并进首页。这里只验证排期命中的任务。
+		var scheduled []string
+		for _, item := range res.Items {
+			if slices.Contains(item.Sources, myday.SourceScheduled) {
+				scheduled = append(scheduled, item.Title)
+			}
+		}
+		if !slices.Equal(scheduled, []string{want}) {
+			t.Fatalf("%s 应只命中「%s」，实际 %v", day, want, scheduled)
+		}
 	}
 }
 

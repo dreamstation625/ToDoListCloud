@@ -75,7 +75,7 @@ func (s *Service) Setup(ctx context.Context, in SetupInput) (*LoginResult, error
 		return nil, apierr.New(apierr.InvalidArgument, "用户名过长").
 			WithFields(map[string]string{"username": "最多 64 个字符"})
 	}
-	if len(in.Password) < MinPasswordLen {
+	if !ValidPasswordLength(in.Password) {
 		return nil, ErrPasswordTooShort
 	}
 
@@ -84,18 +84,21 @@ func (s *Service) Setup(ctx context.Context, in SetupInput) (*LoginResult, error
 		timeZone = "UTC"
 	}
 
-	hash, err := HashPassword(in.Password)
+	// 已完成首启时只走读连接，避免占用唯一的写连接。
+	needed, err := s.NeedsSetup(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("生成密码哈希: %w", err)
+		return nil, err
 	}
-
+	if !needed {
+		return nil, ErrSetupClosed
+	}
 	tx, err := s.pools.Write().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("开启事务: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 在事务内再数一次。两个浏览器同时提交时，第二个会在这里看到
+	// 先在写事务内检查，再计算哈希。两个浏览器同时提交时，第二个会在这里看到
 	// 前一个已经提交的行而失败，而不是两个都建成（users.username
 	// 有唯一约束兜底，但那是 username 层面，不是「只能有一个账号」）。
 	var exists int
@@ -104,6 +107,11 @@ func (s *Service) Setup(ctx context.Context, in SetupInput) (*LoginResult, error
 	}
 	if exists > 0 {
 		return nil, ErrSetupClosed
+	}
+
+	hash, err := HashPassword(in.Password)
+	if err != nil {
+		return nil, fmt.Errorf("生成密码哈希: %w", err)
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)

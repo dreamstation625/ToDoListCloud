@@ -94,6 +94,10 @@ watch(
 
 async function submit() {
   error.value = ''
+  if (creating.value && Array.from(password.value).length < 10) {
+    error.value = '密码至少 10 位'
+    return
+  }
   submitting.value = true
   try {
     if (creating.value) {

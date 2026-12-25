@@ -67,15 +67,24 @@ const CHANNEL_FIELDS: Record<string, { key: string; label: string; hint?: string
     { key: 'to', label: '收件地址', hint: '多个用逗号分隔' },
   ],
   dingtalk: [
-    { key: 'url', label: '机器人 Webhook', hint: '群设置 → 智能群助手 → 添加机器人' },
+    { key: 'url', label: '机器人 Webhook', secret: true, hint: '群设置 → 智能群助手 → 添加机器人' },
     { key: 'secret', label: '加签密钥', hint: '可选。启用了「加签」才需要填', secret: true },
   ],
-  feishu: [{ key: 'url', label: '机器人 Webhook', hint: '群设置 → 群机器人 → 自定义机器人' }],
-  webhook: [{ key: 'url', label: '目标地址', hint: '会收到一个 JSON POST' }],
+  feishu: [{ key: 'url', label: '机器人 Webhook', secret: true, hint: '群设置 → 群机器人 → 自定义机器人' }],
+  webhook: [{ key: 'url', label: '目标地址', secret: true, hint: '会收到一个 JSON POST' }],
 }
 
 /** 正在编辑的配置。为空表示没有打开任何编辑态。 */
-const editing = ref<{ id: string; kind: Channel; name: string; config: Record<string, string>; enabled: boolean } | null>(null)
+const editing = ref<{
+  id: string
+  kind: Channel
+  name: string
+  config: Record<string, string>
+  enabled: boolean
+  savedSecrets: string[]
+  clear: Record<string, boolean>
+  version?: number
+} | null>(null)
 const editingErr = ref('')
 const editingBusy = ref(false)
 
@@ -90,6 +99,8 @@ function startCreate(kind: Channel) {
     kind,
     name: CHANNEL_LABEL[kind],
     config: Object.fromEntries((CHANNEL_FIELDS[kind] ?? []).map((f) => [f.key, ''])),
+    savedSecrets: [],
+    clear: {},
     enabled: true,
   }
 }
@@ -100,9 +111,10 @@ function startEdit(cfg: ChannelConfig) {
     id: cfg.id,
     kind: cfg.kind,
     name: cfg.name,
-    // 后端可能返回比表单更多的键（例如旧版本留下的），这里保留它们，
-    // 免得一次编辑顺手把不认识的配置抹掉。
     config: { ...cfg.config },
+    savedSecrets: cfg.savedSecrets ?? [],
+    clear: {},
+    version: cfg.version,
     enabled: cfg.enabled,
   }
 }
@@ -113,11 +125,17 @@ async function submitChannel() {
   editingBusy.value = true
   editingErr.value = ''
   try {
+    const config = { ...ed.config }
+    for (const key of ed.savedSecrets) {
+      if (ed.clear[key]) config[key] = ''
+      else if (!config[key]) delete config[key]
+    }
     await rem.saveChannel({
       id: ed.id || undefined,
+      version: ed.version,
       kind: ed.kind,
       name: ed.name.trim() || CHANNEL_LABEL[ed.kind],
-      config: ed.config,
+      config,
       enabled: ed.enabled,
     })
     editing.value = null
@@ -267,6 +285,7 @@ const pwdFields = ref<Record<string, string>>({})
  * 这只是给用户一个提前的提示（`minlength` 与长度计数），真正的判定
  * 在服务端——前端校验只是体验，不能当安全边界。 */
 const MIN_PWD = 10
+const newPasswordLength = computed(() => Array.from(pwd.value.next).length)
 
 const canSubmitPwd = computed(
   () => pwd.value.current !== '' && pwd.value.next !== '' && pwd.value.confirm !== '' && !pwdBusy.value,
@@ -283,6 +302,10 @@ async function submitPassword() {
   pwdErr.value = ''
   pwdFields.value = {}
 
+  if (newPasswordLength.value < MIN_PWD) {
+    pwdFields.value = { newPassword: `新密码至少 ${MIN_PWD} 位` }
+    return
+  }
   // 两次输入不一致在本地就拦下。这一条不值得往服务端跑一趟——
   // 服务端根本不需要知道「确认」这一格。
   if (pwd.value.next !== pwd.value.confirm) {
@@ -471,8 +494,14 @@ async function submitPassword() {
             v-model="editing.config[f.key]"
             class="input"
             :type="f.secret ? 'password' : 'text'"
-            autocomplete="off"
+            :autocomplete="f.secret ? 'new-password' : 'off'"
+            :disabled="editing.clear[f.key]"
+            :placeholder="editing.savedSecrets.includes(f.key) ? '已保存，留空保留原值' : undefined"
           />
+          <label v-if="f.key !== 'url' && editing.savedSecrets.includes(f.key)" class="check">
+            <input v-model="editing.clear[f.key]" type="checkbox" />
+            清除已保存的{{ f.label }}
+          </label>
           <p v-if="f.hint" class="hint">{{ f.hint }}</p>
         </div>
 
@@ -629,7 +658,7 @@ async function submitPassword() {
             {{ pwdFields.newPassword }}
           </p>
           <p v-else id="pwd-next-hint" class="hint">
-            至少 {{ MIN_PWD }} 位{{ pwd.next && pwd.next.length < MIN_PWD ? `，还差 ${MIN_PWD - pwd.next.length} 位` : '' }}
+            至少 {{ MIN_PWD }} 位{{ pwd.next && newPasswordLength < MIN_PWD ? `，还差 ${MIN_PWD - newPasswordLength} 位` : '' }}
           </p>
         </div>
 

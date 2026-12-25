@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/dreamstation625/ToDoListCloud/internal/apierr"
@@ -297,6 +298,12 @@ func (s *Server) handleConfirmRestore(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, err)
 		return
 	}
+	// 在切换前清除旧包带来的会话和渠道凭据。失败时原库及其会话保持不变。
+	if err := backup.SanitizeCopy(filepath.Join(p.Dir, "app.sqlite")); err != nil {
+		s.log.Error("清理待恢复的实例数据失败", "error", err)
+		apierr.Write(w, apierr.Wrap(apierr.RestorePrecheckFailed, "无法清除备份中的会话或通知凭据，原数据已保留", err))
+		return
+	}
 
 	started := time.Now()
 	res, err := s.switchDataRoot(p.Dir)
@@ -319,15 +326,6 @@ func (s *Server) handleConfirmRestore(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("恢复失败", "error", err, "rolledBack", res.RolledBack)
 		apierr.Write(w, apierr.Wrap(code, restoreErrMessage(res.RolledBack), err))
 		return
-	}
-
-	// 成功后撤销所有会话。这是需求里的硬要求：恢复进来的库可能来自
-	// 另一个实例，里面有别人的会话记录；不撤销等于让那些会话
-	// 直接在新数据上生效。
-	if err := s.revokeAllSessions(); err != nil {
-		// 撤销失败不该让整次恢复报错——数据已经换好了，报错会让用户
-		// 以为没成功而重复操作。记日志，并提示需要手动退出。
-		s.log.Warn("恢复后撤销会话失败", "error", err)
 	}
 
 	// 提醒重排：把恢复前未发出的作业全部作废，按当前数据的排期重算。
@@ -360,14 +358,6 @@ func restoreErrMessage(rolledBack bool) string {
 		return "恢复后的数据未通过健康检查，已切回原有数据；请检查备份包"
 	}
 	return "恢复失败，原有数据已保留"
-}
-
-// revokeAllSessions 撤销全部会话。
-func (s *Server) revokeAllSessions() error {
-	_, err := s.pools.Write().Exec(
-		`UPDATE sessions SET revoked_at = ? WHERE revoked_at IS NULL`,
-		nowRFC3339())
-	return err
 }
 
 // ---- 导出 ----

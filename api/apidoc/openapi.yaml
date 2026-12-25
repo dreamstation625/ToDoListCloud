@@ -217,7 +217,7 @@ paths:
                 password:
                   type: string
                   format: password
-                  description: 至少 10 位。与 `init-user` 用的是同一个下限。
+                  description: 至少 10 个 Unicode 码点，与 init-user 保持一致。
                 timeZone:
                   type: string
                   description: 留空则用 `TODOLIST_TIMEZONE`，再回落到 UTC
@@ -335,7 +335,7 @@ paths:
         旧会话若仍然有效，改密码就防不住这次泄露。发起本次修改的会话会被保留，
         用户不会在改完密码后被自己踢下线。
 
-        新密码最短 10 位，且不能与当前密码相同。
+        新密码最短 10 个 Unicode 码点，且不能与当前密码相同。
       security: [{sessionCookie: []}, {csrfToken: []}]
       requestBody:
         required: true
@@ -2114,8 +2114,8 @@ paths:
       tags: [reminders]
       summary: 提醒的发送历史
       description: |
-        回答「这条提醒为什么没发」。每行带 `state`、`attempts`、
-        `lastError`（给人看的原因）与 `lastResponse`（外部渠道的原始响应摘要）。
+        每行带 `state` 和 `attempts`，失败时由 `lastError` 提供错误说明。
+        为防止泄露凭据，不再返回外部服务的原始响应。
 
         `state` 的取值要分清：`canceled` 是「已失效」不是「失败」——
         改期、完成、取消都会让作业进这个状态，把它和 `failed` 混在一起
@@ -2389,9 +2389,9 @@ paths:
       tags: [channels]
       summary: 修改渠道配置
       description: |
-        完整替换语义。修改后 `lastTestOk` 会被清空——配置变了，
-        「上次测试成功」这个结论就失效了，否则界面会出现「测试通过 ✓」
-        但实际凭据已经换成错的。
+        同类渠道修改时，省略 `password`、`url`、`secret` 会保留原值。
+        传空串可清除可选凭据。修改 SMTP 主机、端口、TLS 或用户名时需重填或清除密码。
+        更换钉钉地址时需重填或清除已有加签密钥。其他配置字段完整替换，测试状态清空。
       requestBody:
         required: true
         content:
@@ -2974,6 +2974,7 @@ paths:
            而这类错误要到恢复时才暴露。
         2. 用 `VACUUM INTO` 取数据库快照，**不是**拷贝 `app.sqlite`。
            WAL 模式下直接拷贝会丢掉已提交但未 checkpoint 的页。
+           打包前清除会话、通知渠道配置、推送订阅和外部投递错误及响应记录。
         3. 从快照库读附件索引，不是从活库——否则打包期间新增的附件会
            出现在索引里但没有文件。
         4. 发布前先自校验：一个连自己都读不回来的包，不该出现在列表里。
@@ -3173,13 +3174,14 @@ paths:
 
         1. 关门：拒绝所有写入，停止后台投递；
         2. 准备数据根（补齐 `attachments` / `preview-cache` / `tmp` /
-           `backups` / `snapshots` / `logs`）；
+           `backups` / `snapshots` / `logs`），并在隔离库清除会话、通知渠道和推送订阅。
+           清理失败会终止恢复并保留原库；
         3. 取恢复前快照——**失败不阻断**恢复。它是一份额外的保险，
            不是前提条件；用户点下「确认恢复」之后，最不该发生的是
            「因为磁盘没空间存保险，所以你的数据换不了」；
         4. 关闭读句柄（先读后写）→ `rename` 切换数据根 → 重新打开；
         5. 健康检查；失败切回原数据并返回 `restore.health_check_failed`；
-        6. 撤销所有会话，强制重新登录；
+        6. 要求重新登录，重新配置通知渠道并授权推送；
         7. 作废全部待发提醒作业。
 
         第 5 步的检查不只查 `SELECT 1`：那只能证明文件能打开。恢复场景
@@ -4050,9 +4052,6 @@ components:
         lastError:
           type: string
           description: 给人看的失败原因（来自渠道实现，已截断）
-        lastResponse:
-          type: string
-          description: 外部渠道的原始响应摘要，用于排查对端到底说了什么
         nextAttemptAt:
           type: string
           format: date-time
@@ -4094,12 +4093,12 @@ components:
           type: object
           additionalProperties: {type: string}
           description: |
-            各渠道自己的字段集合：
-
-            - email：`host`、`port`、`tls`、`username`、`password`、`from`、`to`
-            - dingtalk：`url`、`secret`（加签密钥，可选）
-            - feishu：`url`
-            - webhook：`url`
+            只返回可显示的配置字段。邮件可返回 host、port、tls、username、from、to。
+            通用 Webhook 可返回 wrapKey。密码、加签密钥和 Webhook 地址不返回。
+        savedSecrets:
+          type: array
+          items: {type: string, enum: [password, url, secret]}
+          description: 已设置的敏感字段名。无已保存的凭据时省略。
         enabled: {type: boolean}
         version: {type: integer}
         lastTestedAt: {type: string, format: date-time}
@@ -4122,6 +4121,10 @@ components:
         name: {type: string}
         config:
           type: object
+          description: |
+            邮件支持 host、port、tls、username、password、from 和 to。
+            钉钉使用 url 和可选的 secret，飞书和通用 Webhook 使用 url。
+            通用 Webhook 还可指定 wrapKey。
           additionalProperties: {type: string}
         enabled: {type: boolean, default: true}
         version: {type: integer, description: 修改时必填}

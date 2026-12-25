@@ -70,7 +70,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Password == "" {
 		fields["password"] = "必填"
-	} else if len(body.Password) < auth.MinPasswordLen {
+	} else if !auth.ValidPasswordLength(body.Password) {
 		fields["password"] = fmt.Sprintf("至少 %d 位", auth.MinPasswordLen)
 	}
 	if len(fields) > 0 {

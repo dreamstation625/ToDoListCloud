@@ -64,7 +64,7 @@ func runInitUser(args []string) error {
 	if *password == "" {
 		*password = os.Getenv("TODOLIST_PASSWORD")
 	}
-	if len(*password) < auth.MinPasswordLen {
+	if !auth.ValidPasswordLength(*password) {
 		return fmt.Errorf("密码至少 %d 位（可通过 -password 或 TODOLIST_PASSWORD 提供）", auth.MinPasswordLen)
 	}
 
@@ -118,7 +118,7 @@ func runResetPassword(args []string) error {
 	if *password == "" {
 		*password = os.Getenv("TODOLIST_PASSWORD")
 	}
-	if len(*password) < auth.MinPasswordLen {
+	if !auth.ValidPasswordLength(*password) {
 		return fmt.Errorf("密码至少 %d 位（可通过 -password 或 TODOLIST_PASSWORD 提供）", auth.MinPasswordLen)
 	}
 

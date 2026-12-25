@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -185,7 +186,7 @@ var (
 // 传空串表示一条都不留（目前没有调用方这么用，留着给将来可能的
 // 「在别处强制下线」场景）。
 func (s *Service) ChangePassword(ctx context.Context, userID int64, keepSessionID, currentPassword, newPassword string) error {
-	if len(newPassword) < MinPasswordLen {
+	if !ValidPasswordLength(newPassword) {
 		return ErrPasswordTooShort
 	}
 	if currentPassword == newPassword {
@@ -454,17 +455,16 @@ func IsSecureRequest(r *http.Request, trustProxy bool, fallbackScheme string) bo
 	return strings.EqualFold(fallbackScheme, "https")
 }
 
-// ClientIP 解析来源地址。仅在明确信任代理时读取转发头。
+// ClientIP 只信任直连应用的最后一跳代理。多级代理应在入口校验并覆盖转发头。
 func ClientIP(r *http.Request, trustProxy bool) string {
 	if trustProxy {
-		if v := r.Header.Get("X-Forwarded-For"); v != "" {
-			if i := strings.IndexByte(v, ','); i > 0 {
-				return strings.TrimSpace(v[:i])
+		values := r.Header.Values("X-Forwarded-For")
+		if len(values) > 0 {
+			last := values[len(values)-1]
+			raw := strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])
+			if ip, err := netip.ParseAddr(raw); err == nil && ip.Zone() == "" {
+				return ip.Unmap().String()
 			}
-			return strings.TrimSpace(v)
-		}
-		if v := r.Header.Get("X-Real-IP"); v != "" {
-			return strings.TrimSpace(v)
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

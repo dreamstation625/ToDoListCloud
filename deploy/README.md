@@ -47,6 +47,8 @@ TODOLIST_SNAPSHOT_KEEP=5
   登录失败计数按来源 IP 做窗口限制，不开这个开关所有请求都会算成同一个 IP
   （反代的地址），一个人被锁会把所有人一起锁住。
   **只在应用确实只被可信反代访问时才打开**，否则客户端可伪造来源 IP。
+  应用只采用最后一跳代理写入的最右侧 IP，缺失或无效时使用连接地址。
+  多级反代须先在可信代理层核验上游来源，再覆盖此头。仅设置 `X-Real-IP` 不生效。
 - `TODOLIST_SECURE_COOKIE` 控制会话 Cookie 的 `Secure` 标记，三档取值：
 
   | 值 | 行为 | 什么时候用 |
@@ -229,7 +231,7 @@ server {
 
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 
         # 附件上传下载与备份打包耗时较长。

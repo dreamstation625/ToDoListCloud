@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -20,6 +21,11 @@ const (
 	keyLen     = 32
 	saltLen    = 16
 )
+
+// ValidPasswordLength 按 Unicode 码点校验新密码。登录时仍按原字节验证已有密码。
+func ValidPasswordLength(password string) bool {
+	return utf8.RuneCountInString(password) >= MinPasswordLen
+}
 
 // HashPassword 生成 Argon2id 哈希。
 // 格式：$argon2id$v=19$m=65536,t=3,p=2$<salt>$<hash>

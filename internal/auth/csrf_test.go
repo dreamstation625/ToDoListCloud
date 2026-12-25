@@ -93,7 +93,18 @@ func TestClientIPRespectsTrustProxy(t *testing.T) {
 	if got := ClientIP(r, false); got != "10.0.0.5" {
 		t.Errorf("不信任代理时应取 RemoteAddr，得到 %s", got)
 	}
-	if got := ClientIP(r, true); got != "203.0.113.9" {
-		t.Errorf("信任代理时应取首个转发地址，得到 %s", got)
+	if got := ClientIP(r, true); got != "10.0.0.1" {
+		t.Errorf("应取最后一跳代理追加的地址，得到 %s", got)
+	}
+	r.Header.Add("X-Forwarded-For", " ::ffff:192.0.2.1 ")
+	if got := ClientIP(r, true); got != "192.0.2.1" {
+		t.Errorf("多行转发头应取末行并归一化 IP，得到 %s", got)
+	}
+	r.Header.Set("X-Real-IP", "203.0.113.1")
+	for _, invalid := range []string{"", "not-an-ip", "203.0.113.9,", "fe80::1%zone"} {
+		r.Header.Set("X-Forwarded-For", invalid)
+		if got := ClientIP(r, true); got != "10.0.0.5" {
+			t.Errorf("无有效转发地址时应使用连接地址，得到 %s", got)
+		}
 	}
 }

@@ -434,4 +434,9 @@ func TestConfigRejectsShortBootstrapPassword(t *testing.T) {
 	if !strings.Contains(err.Error(), "10") {
 		t.Errorf("错误信息没提长度要求: %v", err)
 	}
+
+	t.Setenv("TODOLIST_BOOTSTRAP_PASSWORD", "一二三四五六七八九")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("引导密码长度应按 Unicode 码点计算")
+	}
 }

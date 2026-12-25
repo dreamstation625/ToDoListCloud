@@ -82,6 +82,7 @@ volumes:
 ### 部署选项
 
 - **公网访问**。先在本机创建账号，再配置 HTTPS 反向代理。见 [部署说明](deploy/README.md)。
+- **备份与恢复**。新备份不含登录会话、通知渠道配置或推送订阅。恢复任何版本的备份后都需重新登录、配置通知渠道并授权推送。旧备份与本地回滚快照可能含凭据，请限制访问。备份 ZIP 未加密，异地保存时请额外加密。
 - **配置与自动初始化**。数据路径、启动环境、`TODOLIST_BOOTSTRAP_PASSWORD` 和 `init-user` 见 [配置示例](deploy/config.env.example)和 [发行包手册](deploy/dist-readme.md)。
 - **Office 预览**。二进制可使用本机 LibreOffice。Docker 可按需构建 [Office 镜像](Dockerfile.office)。
 
@@ -99,7 +100,7 @@ volumes:
 
 ## 本地开发
 
-使用 Go 1.27.3、Node.js 22 和 npm。构建脚本会先编译 Vue，再将 Web 资源嵌入 Go 二进制，成品在 `bin/`。
+使用 Go 1.27.5 或更高的安全版本、Node.js 22 和 npm。构建脚本会先编译 Vue，再将 Web 资源嵌入 Go 二进制，成品在 `bin/`。
 
 ```bash
 git clone --branch dev https://github.com/dreamstation625/ToDoListCloud.git

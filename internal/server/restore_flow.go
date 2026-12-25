@@ -164,7 +164,7 @@ func (s *Server) precheckRestore(pkgPath, fileName string) (*preparedRestore, er
 	}
 	summary.Warnings = append(summary.Warnings,
 		"恢复会覆盖当前全部数据（恢复前会自动留一份数据库快照）",
-		"通知渠道凭据与浏览器推送订阅不会跨实例生效，恢复后需重新填写与授权",
+		"恢复后需重新配置邮件和 Webhook 等通知渠道，并重新授权浏览器推送。旧备份中的渠道和订阅也会清除",
 		"恢复完成后所有会话都会失效，需要重新登录")
 
 	now := time.Now()

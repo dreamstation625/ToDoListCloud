@@ -628,7 +628,6 @@ export interface ReminderJob {
   state: ReminderJobState
   attempts: number
   lastError?: string
-  lastResponse?: string
   nextAttemptAt?: string
   updatedAt: string
 }
@@ -660,6 +659,7 @@ export interface ChannelConfig {
   kind: Channel
   name: string
   config: Record<string, string>
+  savedSecrets?: string[]
   enabled: boolean
   version: number
   lastTestedAt?: string

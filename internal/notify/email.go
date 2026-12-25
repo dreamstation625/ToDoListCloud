@@ -411,13 +411,12 @@ func smtpFailure(err error) Result {
 	if errors.As(err, &tpErr) {
 		return Result{
 			Retryable: tpErr.Code >= 400 && tpErr.Code < 500,
-			Detail: fmt.Sprintf("SMTP 返回 %d: %s",
-				tpErr.Code, clip(tpErr.Msg, 200)),
+			Detail:    fmt.Sprintf("SMTP 返回 %d", tpErr.Code),
 		}
 	}
 	// 不是 SMTP 协议层的错误：连接被重置、读超时、DNS 抖动，
 	// 都属于网络问题，值得重试。
-	return Result{Retryable: true, Detail: "SMTP 通信失败: " + clip(err.Error(), 200)}
+	return Result{Retryable: true, Detail: "SMTP 通信失败，请检查连接和认证设置"}
 }
 
 // deadlineOf 从 context 取截止时间，取不到时按统一超时兜底。

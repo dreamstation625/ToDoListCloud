@@ -371,7 +371,7 @@ func TestChannelTestAlwaysReportsReason(t *testing.T) {
 	// 本地高位端口：连接被立刻拒绝而不是等到超时，测试不会拖 30 秒。
 	cfg, err := s.notify.Channels.Create(notify.ChannelInput{
 		Kind:   notify.ChannelWebhook,
-		Config: map[string]string{"url": "http://127.0.0.1:1/hook"},
+		Config: map[string]string{"url": "http://127.0.0.1:1/hook?token=private-test-value"},
 	})
 	if err != nil {
 		t.Fatalf("建渠道: %v", err)
@@ -388,6 +388,9 @@ func TestChannelTestAlwaysReportsReason(t *testing.T) {
 	}
 	if res.Reason == "" {
 		t.Fatal("失败必须给出可读原因，否则用户不知道改哪里")
+	}
+	if strings.Contains(res.Reason, "private-test-value") {
+		t.Fatal("失败响应包含 Webhook 令牌")
 	}
 
 	// 结论要落到配置上，界面刷新列表就能看到上次测试的结果。

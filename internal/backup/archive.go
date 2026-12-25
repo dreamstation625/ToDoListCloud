@@ -210,7 +210,7 @@ func CreateArchive(tempDir, name string) (*Archive, error) {
 		return nil, fmt.Errorf("创建临时目录: %w", err)
 	}
 	tmp := filepath.Join(tempDir, name+".tmp")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("创建临时包: %w", err)
 	}
